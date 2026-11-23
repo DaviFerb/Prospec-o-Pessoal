@@ -12,6 +12,8 @@
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #070910; font-family: 'Space Grotesk', system-ui, sans-serif; }
     select option { background: #0C1019; color: #f0f0f0; }
+    .cgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 20px; }
+    @media (max-width: 640px) { .cgrid { grid-template-columns: 1fr; } .cgrid > * { grid-column: auto !important; grid-row: auto !important; } }
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: #080B12; }
     ::-webkit-scrollbar-thumb { background: #232A3A; border-radius: 3px; }
@@ -48,7 +50,7 @@ const STAT = {
 const PRIORITY = { Alta:["🟢","#5DB87A"], Média:["🟡","#E0A020"], Baixa:["🔴","#FF5555"] };
 const PRIORITY_KEYS = ["Alta","Média","Baixa"];
 const NICHES = ["Gaming","Lifestyle","Tech","Educação","Entretenimento","Fitness","Culinária","Finanças","Moda","Negócios","Música","Outro"];
-const EMPTY_C = { nome:"", plataforma:"YouTube", nicho:"", seguidores:"", contato:"", link:"", status:"Prospectando", prioridade:"Média", dataContato:"", orcamento:"", observacoes:"" };
+const EMPTY_C = { nome:"", plataforma:"YouTube", nicho:"", seguidores:"", contato:"", link:"", status:"Prospectando", prioridade:"Média", dataContato:"", orcamento:"", tags:[], observacoes:"" };
 const EMPTY_F = { cliente:"", valor:"", data: new Date().toISOString().split("T")[0], descricao:"", status:"Pago" };
 
 const C = { bg:"#070910", surface:"#0B0E16", card:"#0D111A", hover:"#131824", border:"#1A1F2C", border2:"#232A3A", accent:"#FFF", text:"#F0F0F0", sub:"#AAAAAA", muted:"#555", red:"#FF4444", green:"#5DB87A", yellow:"#E0A020" };
@@ -82,6 +84,7 @@ function App() {
   const [cFPl,       setCFPl]       = useState("");
   const [cFNicho,    setCFNicho]    = useState("");
   const [cView,      setCView]      = useState("cards");
+  const [tagInput,   setTagInput]   = useState("");
   const [cHovered,   setCHovered]   = useState(null);
   const [cDelConf,      setCDelConf]      = useState(null);
   const [prospectarModal,setProspectarModal] = useState(false);
@@ -173,7 +176,21 @@ function App() {
   // ══════════════════════════════════════════════════════════
   // PROSPECÇÃO
   // ══════════════════════════════════════════════════════════
-  const openCAdd  = () => { setCForm(EMPTY_C); setCEditId(null); setCModal(true); };
+  const allTags = [...new Set(creators.flatMap(c => c.tags || []))].sort((a,b) => a.localeCompare(b,"pt-BR"));
+  const normTag = raw => {
+    const t0 = (raw||"").trim().replace(/^#/,"");
+    if (!t0) return "";
+    return allTags.find(x => x.toLowerCase()===t0.toLowerCase()) || t0;
+  };
+  const addTag = raw => {
+    const t = normTag(raw);
+    if (!t) return;
+    setCForm(f => { const cur = f.tags || []; return cur.some(x => x.toLowerCase()===t.toLowerCase()) ? f : {...f, tags:[...cur, t]}; });
+    setTagInput("");
+  };
+  const removeTag = t => setCForm(f => ({...f, tags:(f.tags||[]).filter(x => x!==t)}));
+
+  const openCAdd  = () => { setCForm(EMPTY_C); setCEditId(null); setTagInput(""); setCModal(true); };
 
   const shiftMonth = (ym, delta) => {
     const [y,m] = ym.split("-").map(Number);
@@ -203,16 +220,19 @@ function App() {
     const list = creators.map(c => ids.has(c.id) ? {...c, status:"Contato enviado"} : c);
     setCreators(list); saveC(list); setProspectarModal(false);
   };
-  const openCEdit = c  => { setCForm({...c}); setCEditId(c.id); setCModal(true); };
+  const openCEdit = c  => { setCForm({...c, tags:c.tags||[]}); setCEditId(c.id); setTagInput(""); setCModal(true); };
   const saveC2 = () => {
     if (!cForm.nome.trim()) return;
-    const list = cEditId!=null ? creators.map(c=>c.id===cEditId?{...cForm,id:cEditId}:c) : [...creators,{...cForm,id:Date.now()}];
-    setCreators(list); saveC(list); setCModal(false);
+    let data = cForm;
+    const pend = normTag(tagInput);
+    if (pend && !(data.tags||[]).some(x => x.toLowerCase()===pend.toLowerCase())) data = {...data, tags:[...(data.tags||[]), pend]};
+    const list = cEditId!=null ? creators.map(c=>c.id===cEditId?{...data,id:cEditId}:c) : [...creators,{...data,id:Date.now()}];
+    setCreators(list); saveC(list); setCModal(false); setTagInput("");
   };
   const delC = id => { const l=creators.filter(c=>c.id!==id); setCreators(l); saveC(l); setCDelConf(null); };
 
   const cFiltered = creators.filter(c =>
-    (!cSearch || c.nome.toLowerCase().includes(cSearch.toLowerCase()) || c.nicho?.toLowerCase().includes(cSearch.toLowerCase())) &&
+    (!cSearch || c.nome.toLowerCase().includes(cSearch.toLowerCase()) || c.nicho?.toLowerCase().includes(cSearch.toLowerCase()) || (c.tags||[]).some(t=>t.toLowerCase().includes(cSearch.toLowerCase()))) &&
     (!cFSt || c.status===cFSt) && (!cFPl || c.plataforma===cFPl) && (!cFNicho || c.nicho===cFNicho)
   );
   const cSC = STATUSES.reduce((a,s)=>({...a,[s]:creators.filter(c=>c.status===s).length}),{});
@@ -253,7 +273,7 @@ function App() {
         })
       ),
       r("div",{style:{display:"flex",gap:8,marginTop:14,flexWrap:"wrap"}},
-        r("input",{value:cSearch, onInput:e=>setCSearch(e.target.value), placeholder:"Buscar por nome ou nicho...", style:{flex:1,minWidth:160,background:C.bg,border:`1px solid ${C.border2}`,borderRadius:8,padding:"8px 13px",color:C.text,fontSize:13,...sf,outline:"none"}}),
+        r("input",{value:cSearch, onInput:e=>setCSearch(e.target.value), placeholder:"Buscar por nome, nicho ou tag...", style:{flex:1,minWidth:160,background:C.bg,border:`1px solid ${C.border2}`,borderRadius:8,padding:"8px 13px",color:C.text,fontSize:13,...sf,outline:"none"}}),
         r("select",{value:cFPl,onChange:e=>setCFPl(e.target.value),style:{background:C.bg,border:`1px solid ${C.border2}`,borderRadius:8,padding:"8px 13px",color:cFPl?C.text:C.muted,fontSize:13,...sf,cursor:"pointer",outline:"none"}},
           r("option",{value:""},"Todas as plataformas"),
           ...PLATFORMS.map(p=>r("option",{key:p,value:p},p))
@@ -311,7 +331,10 @@ function App() {
                   )
                 ),
                 r("div",{style:{fontWeight:700,fontSize:15,lineHeight:1.25,color:C.text}},c.nome),
-                c.nicho && r("div",{style:{fontSize:12,color:C.sub,marginTop:3}},c.nicho)
+                c.nicho && r("div",{style:{fontSize:12,color:C.sub,marginTop:3}},c.nicho),
+                (c.tags&&c.tags.length>0) && r("div",{style:{display:"flex",flexWrap:"wrap",gap:5,marginTop:10}},
+                  ...c.tags.map(t=>r("span",{key:t,style:{background:"rgba(155,139,255,0.10)",border:"1px solid rgba(155,139,255,0.25)",color:"#B9AEFF",borderRadius:20,padding:"2px 9px",fontSize:11,fontWeight:600}},t))
+                )
               ),
               r("div",{style:{padding:"14px 18px",flex:1,display:"flex",flexDirection:"column",gap:10}},
                 r("div",{style:{display:"flex",alignItems:"flex-end",justifyContent:"space-between"}},
@@ -408,46 +431,81 @@ function App() {
           r("div",{style:{fontSize:12,color:C.muted,padding:"10px 4px 0"}}, `${cFiltered.length} de ${creators.length} canais`)
         );
 
+    const tagList = cForm.tags || [];
+    const tq = tagInput.trim().toLowerCase();
+    const tagSuggestions = allTags.filter(t => !tagList.some(x => x.toLowerCase()===t.toLowerCase()) && (!tq || t.toLowerCase().includes(tq))).slice(0,10);
+
     const modal = cModal && r("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:16},onClick:e=>e.target===e.currentTarget&&setCModal(false)},
-      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:460,padding:28,...sf,maxHeight:"90vh",overflowY:"auto"}},
+      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:720,padding:28,...sf,maxHeight:"90vh",overflowY:"auto"}},
         r("h2",{style:{margin:"0 0 22px",fontSize:17,fontWeight:700,color:C.text}},cEditId!=null?"Editar criador":"Novo criador"),
         r("div",{style:{display:"flex",flexDirection:"column",gap:13}},
           r("div",null, r("div",{style:lSt},"Nome / Canal *"), r("input",{value:cForm.nome,onInput:e=>setCForm(f=>({...f,nome:e.target.value})),placeholder:"ex: Felipe Neto",style:iSt})),
-          r("div",{style:{display:"flex",gap:12}},
-            r("div",{style:{flex:1}}, r("div",{style:lSt},"Plataforma"), r("select",{value:cForm.plataforma,onChange:e=>setCForm(f=>({...f,plataforma:e.target.value})),style:{...iSt,cursor:"pointer"}}, ...PLATFORMS.map(p=>r("option",{key:p,value:p},p)))),
-            r("div",{style:{flex:1}}, r("div",{style:lSt},"Nicho"), r("select",{value:cForm.nicho,onChange:e=>setCForm(f=>({...f,nicho:e.target.value})),style:{...iSt,cursor:"pointer"}}, r("option",{value:""},"— Selecionar —"), ...NICHES.map(n=>r("option",{key:n,value:n},n))))
-          ),
-          r("div",{style:{display:"flex",gap:12}},
-            r("div",{style:{flex:1}}, r("div",{style:lSt},"Seguidores"), r("select",{value:cForm.seguidores,onChange:e=>setCForm(f=>({...f,seguidores:e.target.value})),style:{...iSt,cursor:"pointer"}},
-              r("option",{value:""},"— Selecionar —"),
-              r("option",{value:"0-10k"},"0-10k"),
-              r("option",{value:"10-100k"},"10-100k"),
-              r("option",{value:"100-500k"},"100-500k"),
-              r("option",{value:"500k+"},"500k+")
-            )),
-            r("div",{style:{flex:1}}, r("div",{style:lSt},"Status"), r("select",{value:cForm.status,onChange:e=>setCForm(f=>({...f,status:e.target.value})),style:{...iSt,cursor:"pointer"}}, ...STATUSES.map(s=>r("option",{key:s,value:s},s))))
-          ),
-          r("div",null,
-            r("div",{style:lSt},"Prioridade"),
-            r("div",{style:{display:"flex",gap:8,marginTop:6}},
-              ...PRIORITY_KEYS.map(p => {
-                const [emoji, col] = PRIORITY[p];
-                const active = cForm.prioridade===p;
-                return r("button",{key:p, onClick:()=>setCForm(f=>({...f,prioridade:p})), style:{
-                  flex:1, padding:"9px 6px", borderRadius:8, cursor:"pointer", fontSize:13, fontWeight:600, ...sf,
-                  border: active ? `1px solid ${col}60` : `1px solid ${C.border}`,
-                  background: active ? `${col}15` : "transparent",
-                  color: active ? col : C.muted,
-                }}, `${emoji} ${p}`);
-              })
+
+          r("div",{className:"cgrid"},
+            // linha 1: Plataforma/Nicho (esq) | Prioridade ocupa as linhas 1 e 2 (dir)
+            r("div",{style:{gridColumn:"1",gridRow:"1",display:"flex",gap:12}},
+              r("div",{style:{flex:1}}, r("div",{style:lSt},"Plataforma"), r("select",{value:cForm.plataforma,onChange:e=>setCForm(f=>({...f,plataforma:e.target.value})),style:{...iSt,cursor:"pointer"}}, ...PLATFORMS.map(p=>r("option",{key:p,value:p},p)))),
+              r("div",{style:{flex:1}}, r("div",{style:lSt},"Nicho"), r("select",{value:cForm.nicho,onChange:e=>setCForm(f=>({...f,nicho:e.target.value})),style:{...iSt,cursor:"pointer"}}, r("option",{value:""},"— Selecionar —"), ...NICHES.map(n=>r("option",{key:n,value:n},n))))
+            ),
+            // linha 2: Seguidores/Status
+            r("div",{style:{gridColumn:"1",gridRow:"2",display:"flex",gap:12}},
+              r("div",{style:{flex:1}}, r("div",{style:lSt},"Seguidores"), r("select",{value:cForm.seguidores,onChange:e=>setCForm(f=>({...f,seguidores:e.target.value})),style:{...iSt,cursor:"pointer"}},
+                r("option",{value:""},"— Selecionar —"),
+                r("option",{value:"0-10k"},"0-10k"),
+                r("option",{value:"10-100k"},"10-100k"),
+                r("option",{value:"100-500k"},"100-500k"),
+                r("option",{value:"500k+"},"500k+")
+              )),
+              r("div",{style:{flex:1}}, r("div",{style:lSt},"Status"), r("select",{value:cForm.status,onChange:e=>setCForm(f=>({...f,status:e.target.value})),style:{...iSt,cursor:"pointer"}}, ...STATUSES.map(s=>r("option",{key:s,value:s},s))))
+            ),
+            // direita, linhas 1-2: Prioridade (botões esticam pra terminar junto com Seguidores/Status)
+            r("div",{style:{gridColumn:"2",gridRow:"1 / span 2",display:"flex",flexDirection:"column"}},
+              r("div",{style:lSt},"Prioridade"),
+              r("div",{style:{display:"flex",flexDirection:"column",gap:7,marginTop:5,flex:1}},
+                ...PRIORITY_KEYS.map(p => {
+                  const [emoji, col] = PRIORITY[p];
+                  const active = cForm.prioridade===p;
+                  return r("button",{key:p, onClick:()=>setCForm(f=>({...f,prioridade:p})), style:{
+                    flex:1, minHeight:30, width:"100%", padding:"0 12px", borderRadius:8, cursor:"pointer", fontSize:13, fontWeight:600, ...sf,
+                    border: active ? `1px solid ${col}60` : `1px solid ${C.border}`,
+                    background: active ? `${col}15` : "transparent",
+                    color: active ? col : C.muted,
+                  }}, `${emoji} ${p}`);
+                })
+              )
+            ),
+            // linha 3: Contato | Tags
+            r("div",{style:{gridColumn:"1",gridRow:"3"}}, r("div",{style:lSt},"Contato"), r("input",{value:cForm.contato,onInput:e=>setCForm(f=>({...f,contato:e.target.value})),placeholder:"e-mail, WhatsApp, @usuario...",style:iSt})),
+            r("div",{style:{gridColumn:"2",gridRow:"3"}},
+              r("div",{style:lSt},"Tags"),
+              r("input",{
+                value:tagInput,
+                onChange:e=>setTagInput(e.target.value),
+                onKeyDown:e=>{ if(e.key==="Enter"||e.key===","){ e.preventDefault(); addTag(tagInput); } },
+                placeholder:"Digite e aperte Enter (ex: Roblox)",
+                style:iSt
+              }),
+              tagList.length>0 && r("div",{style:{display:"flex",flexWrap:"wrap",gap:6,marginTop:8}},
+                ...tagList.map(t=>r("span",{key:t,style:{display:"inline-flex",alignItems:"center",gap:4,background:"rgba(155,139,255,0.12)",border:"1px solid rgba(155,139,255,0.30)",color:"#B9AEFF",borderRadius:20,padding:"3px 6px 3px 11px",fontSize:12,fontWeight:600}},
+                  t,
+                  r("button",{onClick:()=>removeTag(t),title:"Remover tag",style:{background:"transparent",border:"none",color:"inherit",cursor:"pointer",fontSize:11,padding:"0 3px",lineHeight:1,opacity:0.7,...sf}},"✕")
+                ))
+              ),
+              tagSuggestions.length>0 && r("div",{style:{marginTop:8}},
+                r("div",{style:{fontSize:10,color:C.muted,marginBottom:5}},"Tags já criadas"),
+                r("div",{style:{display:"flex",flexWrap:"wrap",gap:5}},
+                  ...tagSuggestions.map(t=>r("button",{key:t,onClick:()=>addTag(t),style:{background:"transparent",border:`1px dashed ${C.border2}`,color:C.sub,borderRadius:20,padding:"2px 10px",fontSize:11,cursor:"pointer",...sf}},"+ "+t))
+                )
+              )
+            ),
+            // linha 4: Link do Perfil | Data do primeiro contato
+            r("div",{style:{gridColumn:"1",gridRow:"4"}}, r("div",{style:lSt},"Link do Perfil"), r("input",{value:cForm.link,onInput:e=>setCForm(f=>({...f,link:e.target.value})),placeholder:"https://youtube.com/@canal",style:iSt})),
+            r("div",{style:{gridColumn:"2",gridRow:"4"}},
+              r("div",{style:lSt},"Data do primeiro contato"),
+              r("input",{value:cForm.dataContato,onInput:e=>setCForm(f=>({...f,dataContato:e.target.value})),type:"date",style:iSt})
             )
           ),
-          r("div",null, r("div",{style:lSt},"Contato"), r("input",{value:cForm.contato,onInput:e=>setCForm(f=>({...f,contato:e.target.value})),placeholder:"e-mail, WhatsApp, @usuario...",style:iSt})),
-          r("div",null, r("div",{style:lSt},"Link do Perfil"), r("input",{value:cForm.link,onInput:e=>setCForm(f=>({...f,link:e.target.value})),placeholder:"https://youtube.com/@canal",style:iSt})),
-          r("div",null,
-            r("div",{style:lSt},"Data do primeiro contato"),
-            r("input",{value:cForm.dataContato,onInput:e=>setCForm(f=>({...f,dataContato:e.target.value})),type:"date",style:iSt})
-          ),
+
           r("div",null,
             r("div",{style:lSt},"Orçamento"),
             r("input",{value:cForm.orcamento,onInput:e=>setCForm(f=>({...f,orcamento:e.target.value})),placeholder:"ex: R$600, USD150...",style:iSt})
