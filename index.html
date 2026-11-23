@@ -53,6 +53,9 @@ const NICHES = ["Gaming","Lifestyle","Tech","Educação","Entretenimento","Fitne
 const EMPTY_C = { nome:"", plataforma:"YouTube", nicho:"", seguidores:"", contato:"", link:"", status:"Prospectando", prioridade:"Média", dataContato:"", orcamento:"", tags:[], observacoes:"" };
 const EMPTY_F = { cliente:"", valor:"", data: new Date().toISOString().split("T")[0], descricao:"", status:"Pago" };
 
+const TAG_COLORS = ["#9B8BFF","#5B9BFF","#00C2CB","#5DB87A","#E0A020","#FF8A4C","#FF5555","#E83E6C","#8A93A6"];
+const tagStyle = col => { const c = col || TAG_COLORS[0]; return { background:c+"1F", border:"1px solid "+c+"4D", color:c }; };
+
 const C = { bg:"#070910", surface:"#0B0E16", card:"#0D111A", hover:"#131824", border:"#1A1F2C", border2:"#232A3A", accent:"#FFF", text:"#F0F0F0", sub:"#AAAAAA", muted:"#555", red:"#FF4444", green:"#5DB87A", yellow:"#E0A020" };
 const FF = "'Space Grotesk', system-ui, sans-serif";
 const sf = { fontFamily: FF };
@@ -85,6 +88,11 @@ function App() {
   const [cFNicho,    setCFNicho]    = useState("");
   const [cView,      setCView]      = useState("cards");
   const [tagInput,   setTagInput]   = useState("");
+  const [tagColors,  setTagColors]  = useState({});
+  const [tagsModal,  setTagsModal]  = useState(false);
+  const [tagRename,  setTagRename]  = useState(null);
+  const [tagPalette, setTagPalette] = useState(null);
+  const [tagDelConf, setTagDelConf] = useState(null);
   const [cHovered,   setCHovered]   = useState(null);
   const [cDelConf,      setCDelConf]      = useState(null);
   const [prospectarModal,setProspectarModal] = useState(false);
@@ -112,6 +120,7 @@ function App() {
     try { const s=localStorage.getItem("meta_mensal");    if(s) setMeta(parseFloat(s)||0);  } catch {}
     try { const s=localStorage.getItem("links_uteis");    if(s) setLinks(JSON.parse(s));     } catch {}
     try { const s=localStorage.getItem("prospeccao_view"); if(s==="list"||s==="cards") setCView(s); } catch {}
+    try { const s=localStorage.getItem("tags_cores"); if(s) setTagColors(JSON.parse(s)); } catch {}
     setLoading(false);
   }, []);
 
@@ -190,6 +199,34 @@ function App() {
   };
   const removeTag = t => setCForm(f => ({...f, tags:(f.tags||[]).filter(x => x!==t)}));
 
+  const saveTC = m => { try { localStorage.setItem("tags_cores", JSON.stringify(m)); } catch {} };
+  const countTag = name => creators.filter(c => (c.tags||[]).includes(name)).length;
+  const setTagColor = (name, col) => { const m = {...tagColors, [name]: col}; setTagColors(m); saveTC(m); setTagPalette(null); };
+  const renameTag = (old, raw) => {
+    const n0 = (raw||"").trim().replace(/^#/,"");
+    if (!n0 || n0===old) { setTagRename(null); return; }
+    const target = allTags.find(x => x.toLowerCase()===n0.toLowerCase() && x!==old) || n0;
+    const list = creators.map(c => {
+      if (!(c.tags||[]).includes(old)) return c;
+      const seen = new Set(), nt = [];
+      c.tags.map(t => t===old ? target : t).forEach(t => { const k=t.toLowerCase(); if(!seen.has(k)){ seen.add(k); nt.push(t); } });
+      return {...c, tags:nt};
+    });
+    setCreators(list); saveC(list);
+    const m = {...tagColors};
+    if (m[old] && !m[target]) m[target] = m[old];
+    delete m[old];
+    setTagColors(m); saveTC(m);
+    setTagRename(null);
+  };
+  const deleteTag = name => {
+    const list = creators.map(c => (c.tags||[]).includes(name) ? {...c, tags:c.tags.filter(t => t!==name)} : c);
+    setCreators(list); saveC(list);
+    const m = {...tagColors}; delete m[name]; setTagColors(m); saveTC(m);
+    setTagDelConf(null);
+  };
+  const closeTags = () => { setTagsModal(false); setTagRename(null); setTagPalette(null); setTagDelConf(null); };
+
   const openCAdd  = () => { setCForm(EMPTY_C); setCEditId(null); setTagInput(""); setCModal(true); };
 
   const shiftMonth = (ym, delta) => {
@@ -246,6 +283,7 @@ function App() {
           r("p",  { style:{ margin:"3px 0 0", fontSize:13, color:C.muted } }, `${creators.length} criador${creators.length!==1?"es":""} cadastrado${creators.length!==1?"s":""}`)
         ),
         r("div", { style:{ display:"flex", gap:8 } },
+          r("button", { onClick:()=>setTagsModal(true), style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } }, "🏷️ Tags"),
           creators.filter(c=>c.status==="Prospectando").length > 0 &&
             r("button", { onClick:openProspectar, style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } }, "🎯 Prospectar Hoje"),
           r("button", { onClick:openCAdd, style:{ background:C.accent, color:"#000", border:"none", borderRadius:8, padding:"9px 20px", fontSize:13, fontWeight:700, cursor:"pointer", ...sf } }, "+ Adicionar")
@@ -333,7 +371,7 @@ function App() {
                 r("div",{style:{fontWeight:700,fontSize:15,lineHeight:1.25,color:C.text}},c.nome),
                 c.nicho && r("div",{style:{fontSize:12,color:C.sub,marginTop:3}},c.nicho),
                 (c.tags&&c.tags.length>0) && r("div",{style:{display:"flex",flexWrap:"wrap",gap:5,marginTop:10}},
-                  ...c.tags.map(t=>r("span",{key:t,style:{background:"rgba(155,139,255,0.10)",border:"1px solid rgba(155,139,255,0.25)",color:"#B9AEFF",borderRadius:20,padding:"2px 9px",fontSize:11,fontWeight:600}},t))
+                  ...c.tags.map(t=>r("span",{key:t,style:{...tagStyle(tagColors[t]),borderRadius:20,padding:"2px 9px",fontSize:11,fontWeight:600}},t))
                 )
               ),
               r("div",{style:{padding:"14px 18px",flex:1,display:"flex",flexDirection:"column",gap:10}},
@@ -486,7 +524,7 @@ function App() {
                 style:iSt
               }),
               tagList.length>0 && r("div",{style:{display:"flex",flexWrap:"wrap",gap:6,marginTop:8}},
-                ...tagList.map(t=>r("span",{key:t,style:{display:"inline-flex",alignItems:"center",gap:4,background:"rgba(155,139,255,0.12)",border:"1px solid rgba(155,139,255,0.30)",color:"#B9AEFF",borderRadius:20,padding:"3px 6px 3px 11px",fontSize:12,fontWeight:600}},
+                ...tagList.map(t=>r("span",{key:t,style:{display:"inline-flex",alignItems:"center",gap:4,...tagStyle(tagColors[t]),borderRadius:20,padding:"3px 6px 3px 11px",fontSize:12,fontWeight:600}},
                   t,
                   r("button",{onClick:()=>removeTag(t),title:"Remover tag",style:{background:"transparent",border:"none",color:"inherit",cursor:"pointer",fontSize:11,padding:"0 3px",lineHeight:1,opacity:0.7,...sf}},"✕")
                 ))
@@ -527,7 +565,7 @@ function App() {
         r("div",{style:{marginBottom:20}},
           r("h2",{style:{margin:"0 0 6px",fontSize:17,fontWeight:700,color:C.text}},"🎯 Prospectar Hoje"),
           r("p",{style:{fontSize:13,color:C.muted,margin:0}},
-            `${prospectarLote.length} canal${prospectarLote.length!==1?"is":""} aguardando contato. Clique em "Ver card" para abrir e atualizar o status conforme for prospectando.`
+            `${prospectarLote.length} ${prospectarLote.length===1?"canal":"canais"} aguardando contato. Clique em "Ver card" para abrir e atualizar o status conforme for prospectando.`
           )
         ),
         prospectarLote.length === 0
@@ -558,7 +596,53 @@ function App() {
       )
     );
 
-    return r("div",null, header, r("div",{style:{padding:"20px 28px"}}, cView==="list" ? listView : cardsView), modal, prospModal);
+    const tagsMgr = tagsModal && r("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:16},onClick:e=>e.target===e.currentTarget&&closeTags()},
+      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:560,padding:28,...sf,maxHeight:"85vh",display:"flex",flexDirection:"column"}},
+        r("div",{style:{marginBottom:18}},
+          r("h2",{style:{margin:"0 0 6px",fontSize:17,fontWeight:700,color:C.text}},"🏷️ Tags"),
+          r("p",{style:{fontSize:13,color:C.muted,margin:0}},"Renomeie, troque a cor ou exclua. A mudança vale pra todos os canais que usam a tag.")
+        ),
+        allTags.length===0
+          ? r("div",{style:{textAlign:"center",padding:"30px 0",color:C.muted,fontSize:14}},"Nenhuma tag ainda. Crie na hora de adicionar ou editar um criador.")
+          : r("div",{style:{overflowY:"auto",flex:1,display:"flex",flexDirection:"column",gap:6,marginBottom:18}},
+              ...allTags.map(name => {
+                const col = tagColors[name] || TAG_COLORS[0];
+                const n = countTag(name);
+                const isRen = tagRename && tagRename.old===name;
+                const isDel = tagDelConf===name;
+                const isPal = tagPalette===name;
+                const btn = {background:"transparent",border:`1px solid ${C.border2}`,borderRadius:6,color:C.sub,cursor:"pointer",padding:"5px 11px",fontSize:11,fontWeight:500,flexShrink:0,...sf};
+                return r("div",{key:name,style:{background:"#080B12",border:`1px solid ${C.border}`,borderRadius:9,padding:"10px 12px"}},
+                  r("div",{style:{display:"flex",alignItems:"center",gap:8}},
+                    isRen
+                      ? r("input",{autoFocus:true,value:tagRename.value,onChange:e=>setTagRename({old:name,value:e.target.value}),onKeyDown:e=>{ if(e.key==="Enter") renameTag(name,tagRename.value); if(e.key==="Escape") setTagRename(null); },style:{...iSt,marginTop:0,flex:1,padding:"6px 10px",fontSize:13}})
+                      : r("span",{style:{...tagStyle(col),borderRadius:20,padding:"3px 11px",fontSize:12,fontWeight:600}},name),
+                    !isRen && r("span",{style:{fontSize:11,color:C.muted,flex:1}},`${n} ${n===1?"canal":"canais"}`),
+                    isRen
+                      ? [r("button",{key:"s",onClick:()=>renameTag(name,tagRename.value),style:{...btn,background:C.accent,color:"#000",border:"none",fontWeight:700}},"Salvar"),
+                         r("button",{key:"c",onClick:()=>setTagRename(null),style:btn},"Cancelar")]
+                      : isDel
+                      ? [r("span",{key:"q",style:{fontSize:11,color:C.muted}},`Tirar de ${n} ${n===1?"canal":"canais"}?`),
+                         r("button",{key:"y",onClick:()=>deleteTag(name),style:{...btn,background:"rgba(255,68,68,0.12)",border:"1px solid rgba(255,68,68,0.3)",color:C.red,fontWeight:700}},"Excluir"),
+                         r("button",{key:"n",onClick:()=>setTagDelConf(null),style:btn},"Cancelar")]
+                      : [r("button",{key:"p",title:"Mudar cor",onClick:()=>setTagPalette(isPal?null:name),style:{...btn,display:"flex",alignItems:"center",gap:6}},
+                           r("span",{style:{width:11,height:11,borderRadius:"50%",background:col,display:"inline-block"}}),"Cor"),
+                         r("button",{key:"r",onClick:()=>{ setTagPalette(null); setTagRename({old:name,value:name}); },style:btn},"Renomear"),
+                         r("button",{key:"d",onClick:()=>{ setTagPalette(null); setTagDelConf(name); },style:{...btn,color:C.muted}},"Excluir")]
+                  ),
+                  isPal && r("div",{style:{display:"flex",gap:8,marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`,flexWrap:"wrap"}},
+                    ...TAG_COLORS.map(c2 => r("button",{key:c2,onClick:()=>setTagColor(name,c2),title:c2,style:{width:24,height:24,borderRadius:"50%",background:c2,cursor:"pointer",border:col===c2?"2px solid #fff":"2px solid transparent",padding:0,outline:"none"}}))
+                  )
+                );
+              })
+            ),
+        r("div",{style:{display:"flex",justifyContent:"flex-end",borderTop:`1px solid ${C.border}`,paddingTop:18}},
+          r("button",{onClick:closeTags,style:{background:C.accent,border:"none",borderRadius:8,color:"#000",padding:"9px 24px",fontSize:13,fontWeight:700,cursor:"pointer",...sf}},"Fechar")
+        )
+      )
+    );
+
+    return r("div",null, header, r("div",{style:{padding:"20px 28px"}}, cView==="list" ? listView : cardsView), modal, prospModal, tagsMgr);
   }
 
   // ══════════════════════════════════════════════════════════
@@ -762,6 +846,7 @@ function App() {
                   financeiro: localStorage.getItem("financeiro_v1"),
                   meta:        localStorage.getItem("meta_mensal"),
                   links:       localStorage.getItem("links_uteis"),
+                  tagCores:    localStorage.getItem("tags_cores"),
                   exportedAt:  new Date().toISOString()
                 };
                 var blob = new Blob([JSON.stringify(data,null,2)], {type:"application/json"});
@@ -790,6 +875,7 @@ function App() {
                       if(data.financeiro)  localStorage.setItem("financeiro_v1",  data.financeiro);
                       if(data.meta)        localStorage.setItem("meta_mensal",     data.meta);
                       if(data.links)       localStorage.setItem("links_uteis",     data.links);
+                      if(data.tagCores)    localStorage.setItem("tags_cores",      data.tagCores);
                       window.location.reload();
                     } catch(err) {
                       alert("Arquivo inválido.");
