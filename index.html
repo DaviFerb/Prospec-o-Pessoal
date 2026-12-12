@@ -6,6 +6,7 @@
   <title>Dashboard — Editor</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23111111%22/%3E%3Ccircle%20cx%3D%2215%22%20cy%3D%2217%22%20r%3D%2210.5%22%20fill%3D%22none%22%20stroke%3D%22%23E83E6C%22%20stroke-width%3D%222%22/%3E%3Ccircle%20cx%3D%2215%22%20cy%3D%2217%22%20r%3D%226%22%20fill%3D%22none%22%20stroke%3D%22%23E83E6C%22%20stroke-width%3D%222%22/%3E%3Ccircle%20cx%3D%2215%22%20cy%3D%2217%22%20r%3D%222.5%22%20fill%3D%22%23E83E6C%22/%3E%3Cline%20x1%3D%2222%22%20y1%3D%228%22%20x2%3D%2217%22%20y2%3D%2215%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%222.2%22%20stroke-linecap%3D%22round%22/%3E%3Cpath%20d%3D%22M22%208%20L26%204%20M22%208%20L26%2012%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%221.8%22%20stroke-linecap%3D%22round%22/%3E%3C/svg%3E"/>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet"/>
   <style>
@@ -14,6 +15,7 @@
     select option { background: #0C1019; color: #f0f0f0; }
     .cgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 20px; }
     @media (max-width: 640px) { .cgrid { grid-template-columns: 1fr; } .cgrid > * { grid-column: auto !important; grid-row: auto !important; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: #080B12; }
     ::-webkit-scrollbar-thumb { background: #232A3A; border-radius: 3px; }
@@ -22,8 +24,130 @@
 <body>
 <div id="root"></div>
 <script>
-const { useState, useEffect } = React;
+const { useState, useEffect, useRef } = React;
 const r = React.createElement;
+
+// ══════════════════════════════════════════════════════════════════════
+// SUPABASE — cole aqui SÓ a URL e a chave PÚBLICA (anon / publishable).
+// NUNCA cole a service_role / secret key: este arquivo é público no navegador.
+// (Project Settings → API no painel do Supabase)
+// ══════════════════════════════════════════════════════════════════════
+const SUPABASE_URL      = "https://hmithamwestcklcijxxc.supabase.co";          // ex: https://abcdefgh.supabase.co
+const SUPABASE_ANON_KEY = "sb_publishable_EOhUsG-Qejq9FdNYZ81LGA_QCFe049e";  // chave pública
+
+const SB_CONFIGURED = /^https:\/\/\S+$/i.test(SUPABASE_URL.trim()) && SUPABASE_ANON_KEY.trim().length > 20 && !/COLE_AQUI/.test(SUPABASE_URL + SUPABASE_ANON_KEY);
+
+// Trava de segurança: se alguém colar uma chave SECRETA por engano, o app se recusa a rodar.
+function sbKeyProblem() {
+  const k = SUPABASE_ANON_KEY.trim();
+  if (/^sb_secret_/i.test(k)) return "Essa é uma chave SECRETA do Supabase. Use apenas a chave pública (anon / publishable) e troque a que você colou.";
+  try {
+    const payload = JSON.parse(atob(k.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    if (payload && payload.role === "service_role") return "Essa é a chave service_role (administrativa). Use apenas a chave pública anon / publishable e troque a que você colou.";
+  } catch (e) {}
+  return "";
+}
+const SB_PROBLEM = SB_CONFIGURED ? sbKeyProblem() : "";
+
+let sb = null, SB_LOAD_ERROR = "";
+if (SB_CONFIGURED && !SB_PROBLEM) {
+  try {
+    sb = window.supabase.createClient(SUPABASE_URL.trim(), SUPABASE_ANON_KEY.trim(),
+      { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+  } catch (e) { SB_LOAD_ERROR = "Não consegui carregar a biblioteca do Supabase. Confira a internet e recarregue a página."; }
+}
+
+// Mesmas chaves que o app usava no localStorage (assim a migração é 1 pra 1)
+const CLOUD_KEYS = ["prospeccao_v1", "financeiro_v1", "meta_mensal", "links_uteis", "tags_cores"];
+const cloudVersions = {};   // chave -> versão que este aparelho conhece
+
+function friendlyError(e) {
+  const m = (e && (e.message || e.error_description || e.msg)) || String(e || "");
+  const code = e && (e.code || e.status);
+  if (/Failed to fetch|NetworkError|Load failed|network request failed/i.test(m)) return "Sem conexão com o servidor. Verifique a internet e tente de novo.";
+  if (/Invalid login credentials/i.test(m)) return "E-mail ou senha incorretos.";
+  if (/Email not confirmed/i.test(m)) return "Confirme seu e-mail (no link que enviamos) antes de entrar.";
+  if (/already registered|already been registered/i.test(m)) return "Já existe uma conta com esse e-mail. Use Entrar.";
+  if (/signups? (are )?(not allowed|disabled)/i.test(m)) return "Novos cadastros estão desativados neste projeto. Entre com a conta que você já criou.";
+  if (/Password should be at least|at least 6/i.test(m)) return "A senha precisa ter pelo menos 6 caracteres.";
+  if (/rate limit|too many/i.test(m)) return "Muitas tentativas. Espere um pouco e tente de novo.";
+  if (/PGRST20|schema cache|does not exist/i.test(m) || code === "42P01") return "A tabela do banco ainda não existe. Rode o arquivo supabase-setup.sql no SQL Editor do Supabase.";
+  if (code === "42501" || /permission denied|row-level security/i.test(m)) return "O banco recusou o acesso (RLS). Confira se rodou o supabase-setup.sql inteiro e se você está logado.";
+  if (/JWT|expired/i.test(m)) return "Sua sessão expirou. Entre de novo.";
+  return m || "Erro inesperado.";
+}
+
+async function cloudLoad(uid) {
+  const { data, error } = await sb.from("app_data").select("key,value,version").eq("user_id", uid);
+  if (error) throw error;
+  const out = {};
+  CLOUD_KEYS.forEach(k => { delete cloudVersions[k]; });
+  (data || []).forEach(row => { if (CLOUD_KEYS.includes(row.key)) { out[row.key] = row.value; cloudVersions[row.key] = row.version; } });
+  return out;
+}
+
+// Gravação com checagem de versão: só grava se ninguém mexeu desde a última leitura.
+async function cloudWrite(uid, key, value) {
+  const v = cloudVersions[key];
+  if (v == null) {
+    const { data, error } = await sb.from("app_data").insert({ user_id: uid, key, value, version: 1 }).select("version");
+    if (error) { if (error.code === "23505") return { conflict: true }; throw error; }
+    cloudVersions[key] = data && data[0] ? data[0].version : 1;
+    return { ok: true };
+  }
+  const { data, error } = await sb.from("app_data")
+    .update({ value, version: v + 1, updated_at: new Date().toISOString() })
+    .eq("user_id", uid).eq("key", key).eq("version", v).select("version");
+  if (error) throw error;
+  if (!data || data.length === 0) return { conflict: true };
+  cloudVersions[key] = data[0].version;
+  return { ok: true };
+}
+
+// ── Migração dos dados antigos (localStorage → nuvem) ──
+function readLegacy() {
+  const rd = k => { try { const s = localStorage.getItem(k); return s == null ? null : JSON.parse(s); } catch (e) { return null; } };
+  const out = { prospeccao_v1: rd("prospeccao_v1"), financeiro_v1: rd("financeiro_v1"), links_uteis: rd("links_uteis"), tags_cores: rd("tags_cores"), meta_mensal: null };
+  try { const n = parseFloat(localStorage.getItem("meta_mensal")); if (!isNaN(n)) out.meta_mensal = n; } catch (e) {}
+  return out;
+}
+function legacySummary(L) {
+  const n = a => Array.isArray(a) ? a.length : 0;
+  const s = { criadores: n(L.prospeccao_v1), lancamentos: n(L.financeiro_v1), links: n(L.links_uteis),
+              cores: L.tags_cores && typeof L.tags_cores === "object" ? Object.keys(L.tags_cores).length : 0, meta: L.meta_mensal > 0 };
+  s.hasData = (s.criadores + s.lancamentos + s.links + s.cores) > 0 || s.meta;
+  return s;
+}
+function mergeById(cloud, local) {
+  const base = Array.isArray(cloud) ? cloud : [];
+  if (!Array.isArray(local)) return base;
+  const ids = new Set(base.filter(x => x && x.id != null).map(x => x.id));
+  return base.concat(local.filter(x => x && (x.id == null || !ids.has(x.id))));
+}
+function mergeLinks(cloud, local) {
+  const base = Array.isArray(cloud) ? cloud : [];
+  if (!Array.isArray(local)) return base;
+  const seen = new Set(base.map(x => (x && x.label) + "|" + (x && x.url)));
+  return base.concat(local.filter(x => x && !seen.has(x.label + "|" + x.url)));
+}
+// A nuvem SEMPRE ganha em conflito; o local só acrescenta o que falta.
+function mergeLegacy(cloud, L) {
+  return {
+    prospeccao_v1: mergeById(cloud.prospeccao_v1, L.prospeccao_v1),
+    financeiro_v1: mergeById(cloud.financeiro_v1, L.financeiro_v1),
+    links_uteis:   mergeLinks(cloud.links_uteis, L.links_uteis),
+    tags_cores:    { ...((L.tags_cores && typeof L.tags_cores === "object") ? L.tags_cores : {}), ...((cloud.tags_cores && typeof cloud.tags_cores === "object") ? cloud.tags_cores : {}) },
+    meta_mensal:   (typeof cloud.meta_mensal === "number" && cloud.meta_mensal > 0) ? cloud.meta_mensal : (L.meta_mensal || 0),
+  };
+}
+const isEmptyVal = v => v == null || v === 0 || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
+const canon = v => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]" : (v && typeof v === "object") ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}" : JSON.stringify(v === undefined ? null : v);
+const deepEq = (a, b) => canon(a) === canon(b);   // jsonb não garante a ordem das chaves
+function downloadJSON(payload, name) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+}
 
 // ── CONSTANTS ──────────────────────────────────────────────
 const PLATFORMS = ["YouTube","Instagram","TikTok","Twitter/X","Twitch","LinkedIn","Discord","Outro"];
@@ -75,6 +199,78 @@ const groupByMonth = entries => {
   return Object.entries(g).sort((a,b)=>b[0].localeCompare(a[0]));
 };
 
+// ── TELAS DE ENTRADA ───────────────────────────────────────
+function CenterCard(props) {
+  return r("div",{style:{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",padding:20,...sf}},
+    r("div",{style:{width:"100%",maxWidth:props.wide?520:400,background:C.card,border:"1px solid "+C.border,borderRadius:14,padding:28,color:C.text}},
+      r("div",{style:{fontSize:11,fontWeight:600,color:C.muted,letterSpacing:"1.5px",textTransform:"uppercase",marginBottom:6}},"Editor de Vídeo"),
+      props.title && r("h1",{style:{fontSize:20,fontWeight:700,letterSpacing:"-0.4px",marginBottom:props.sub?6:18}},props.title),
+      props.sub && r("p",{style:{fontSize:13,color:C.muted,marginBottom:18,lineHeight:1.5}},props.sub),
+      props.children
+    )
+  );
+}
+function LoadingView(props) {
+  return r(CenterCard,null,
+    r("div",{style:{display:"flex",alignItems:"center",gap:12,padding:"6px 0"}},
+      r("div",{style:{width:18,height:18,borderRadius:"50%",border:"2px solid "+C.border2,borderTopColor:C.accent,animation:"spin 0.8s linear infinite",flexShrink:0}}),
+      r("span",{style:{fontSize:14,color:C.sub}},props.text)
+    )
+  );
+}
+function ConfigScreen(props) {
+  const step = (n,t) => r("div",{style:{display:"flex",gap:10,fontSize:13,color:C.sub,lineHeight:1.5,marginBottom:8}}, r("span",{style:{color:C.muted,fontWeight:700}},n), r("span",null,t));
+  return r(CenterCard,{wide:true,title:props.problem?"Chave do Supabase não permitida":"Falta conectar o Supabase"},
+    props.problem
+      ? r("p",{style:{fontSize:13,color:C.red,lineHeight:1.5}},props.problem)
+      : [
+          r("p",{key:"p",style:{fontSize:13,color:C.muted,marginBottom:16,lineHeight:1.5}},"Seu app agora guarda os dados na nuvem. Faltam 3 passos, uma vez só:"),
+          step("1.","No painel do Supabase: Project Settings → API. Copie a Project URL e a chave pública (anon / publishable)."),
+          step("2.","Abra o index.html, ache SUPABASE_URL e SUPABASE_ANON_KEY no começo do código e cole os dois valores."),
+          step("3.","No Supabase, abra o SQL Editor e rode o arquivo supabase-setup.sql inteiro (cria a tabela e as regras de segurança)."),
+          r("p",{key:"n",style:{fontSize:12,color:C.muted,marginTop:12,lineHeight:1.5}},"Use apenas a chave pública. A chave secreta / service_role nunca entra neste arquivo.")
+        ]
+  );
+}
+function LoginScreen() {
+  const [mode,setMode] = useState("in");
+  const [email,setEmail] = useState("");
+  const [pass,setPass] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [err,setErr] = useState("");
+  const [info,setInfo] = useState("");
+  async function submit(ev) {
+    ev.preventDefault();
+    if (busy) return;
+    setErr(""); setInfo("");
+    if (!email.trim() || !pass) { setErr("Preencha e-mail e senha."); return; }
+    if (mode === "up" && pass.length < 6) { setErr("A senha precisa ter pelo menos 6 caracteres."); return; }
+    setBusy(true);
+    try {
+      if (mode === "in") {
+        const res = await sb.auth.signInWithPassword({ email: email.trim(), password: pass });
+        if (res.error) throw res.error;
+      } else {
+        const res = await sb.auth.signUp({ email: email.trim(), password: pass });
+        if (res.error) throw res.error;
+        if (!res.data.session) { setInfo("Conta criada! Enviamos um e-mail de confirmação. Confirme por lá e depois clique em Entrar."); setMode("in"); setPass(""); }
+      }
+    } catch (e) { setErr(friendlyError(e)); }
+    setBusy(false);
+  }
+  const link = {background:"transparent",border:"none",color:C.sub,fontSize:12.5,cursor:"pointer",padding:"4px 0",textDecoration:"underline",...sf};
+  return r(CenterCard,{title:mode==="in"?"Entrar":"Criar conta",sub:"Seus dados ficam na nuvem, protegidos por login."},
+    r("form",{onSubmit:submit,style:{display:"flex",flexDirection:"column",gap:13}},
+      r("div",null, r("div",{style:lSt},"E-mail"), r("input",{type:"email",autoComplete:"email",value:email,onChange:e=>setEmail(e.target.value),placeholder:"voce@email.com",style:iSt})),
+      r("div",null, r("div",{style:lSt},"Senha"), r("input",{type:"password",autoComplete:mode==="in"?"current-password":"new-password",value:pass,onChange:e=>setPass(e.target.value),placeholder:"••••••••",style:iSt})),
+      err && r("div",{role:"alert",style:{fontSize:12.5,color:C.red,lineHeight:1.4}},err),
+      info && r("div",{style:{fontSize:12.5,color:C.green,lineHeight:1.4}},info),
+      r("button",{type:"submit",disabled:busy,style:{background:C.accent,color:"#000",border:"none",borderRadius:8,padding:"10px 0",fontSize:14,fontWeight:700,cursor:busy?"default":"pointer",opacity:busy?0.6:1,marginTop:4,...sf}},busy?"Aguarde…":(mode==="in"?"Entrar":"Criar conta")),
+      r("button",{type:"button",onClick:()=>{setMode(m=>m==="in"?"up":"in");setErr("");setInfo("");},style:link},mode==="in"?"Primeira vez? Criar conta":"Já tenho conta. Entrar")
+    )
+  );
+}
+
 // ── APP ────────────────────────────────────────────────────
 function App() {
   const [section,    setSection]    = useState("prospeccao");
@@ -114,27 +310,210 @@ function App() {
   const [linkInput,  setLinkInput]  = useState({label:"",url:""});
   const [selMonth,   setSelMonth]   = useState(nowYM());
 
-  const [loading, setLoading] = useState(true);
+  // ── Supabase: sessão, carregamento, gravação e migração ──────────────
+  const [authState, setAuthState] = useState(sb ? "checking" : "out");   // checking | out | in
+  const [session,   setSession]   = useState(null);
+  const [dataState, setDataState] = useState("idle");                    // idle | loading | ready | error
+  const [dataError, setDataError] = useState("");
+  const [sync,      setSync]      = useState({ status:"saved", msg:"" }); // saved | saving | error | conflict
+  const [migr,      setMigr]      = useState(null);
+  const uid = session && session.user ? session.user.id : null;
+  const loading = dataState !== "ready";
 
+  const uidRef       = useRef(null);            uidRef.current = uid;
+  const dataStateRef = useRef("idle");          dataStateRef.current = dataState;
+  const dirtyRef     = useRef({});              // chave -> valor mais novo ainda NÃO confirmado pelo banco
+  const queueRef     = useRef(Promise.resolve());
+  const busyRef      = useRef(false);
+  const lastSyncRef  = useRef(0);
+  busyRef.current = sync.status === "saving" || sync.status === "error" || cModal || fModal || prospectarModal || tagsModal || !!migr;
+
+  function resetMemory() {
+    setCreators([]); setEntries([]); setMeta(0); setLinks([]); setTagColors({});
+    setDataState("idle"); setDataError(""); setSync({ status:"saved", msg:"" }); setMigr(null);
+    dirtyRef.current = {};
+    CLOUD_KEYS.forEach(k => { delete cloudVersions[k]; });
+  }
+  function applyCloud(d) {
+    setCreators(Array.isArray(d.prospeccao_v1) ? d.prospeccao_v1 : []);
+    setEntries(Array.isArray(d.financeiro_v1) ? d.financeiro_v1 : []);
+    setMeta(typeof d.meta_mensal === "number" ? d.meta_mensal : 0);
+    setLinks(Array.isArray(d.links_uteis) ? d.links_uteis : []);
+    setTagColors(d.tags_cores && typeof d.tags_cores === "object" && !Array.isArray(d.tags_cores) ? d.tags_cores : {});
+  }
+
+  // modo: "first" (abertura) | "auto" (voltou pra aba) | "manual" (botão Sincronizar)
+  async function loadData(mode) {
+    const myUid = uidRef.current; if (!myUid) return;
+    if (mode === "first") { setDataState("loading"); setDataError(""); }
+    try {
+      const before = JSON.stringify(cloudVersions);
+      const d = await cloudLoad(myUid);
+      if (uidRef.current !== myUid) return;                                   // trocou de conta no meio do caminho
+      const changed = JSON.stringify(cloudVersions) !== before;
+      if (mode === "first" || changed) applyCloud(d);
+      if (mode === "first") { setDataState("ready"); maybeOfferMigration(myUid, d, false); }
+      if (mode === "manual") setSync({ status:"saved", msg:"" });
+    } catch (e) {
+      if (mode === "first") { setDataError(friendlyError(e)); setDataState("error"); }
+      else if (mode === "manual") setSync({ status:"error", msg: friendlyError(e) });
+    }
+  }
+
+  // Sessão
   useEffect(() => {
-    try { const s=localStorage.getItem("prospeccao_v1"); if(s) setCreators(JSON.parse(s)); } catch {}
-    try { const s=localStorage.getItem("financeiro_v1");  if(s) setEntries(JSON.parse(s));  } catch {}
-    try { const s=localStorage.getItem("meta_mensal");    if(s) setMeta(parseFloat(s)||0);  } catch {}
-    try { const s=localStorage.getItem("links_uteis");    if(s) setLinks(JSON.parse(s));     } catch {}
-    try { const s=localStorage.getItem("prospeccao_view"); if(s==="list"||s==="cards") setCView(s); } catch {}
-    try { const s=localStorage.getItem("tags_cores"); if(s) setTagColors(JSON.parse(s)); } catch {}
-    setLoading(false);
+    if (!sb) return;
+    let alive = true;
+    sb.auth.getSession().then(res => { if (!alive) return; const sn = res.data && res.data.session; setSession(sn || null); setAuthState(sn ? "in" : "out"); })
+      .catch(() => { if (alive) setAuthState("out"); });
+    const sub = sb.auth.onAuthStateChange((evt, sn) => { if (!alive) return; setSession(sn || null); setAuthState(sn ? "in" : "out"); });
+    return () => { alive = false; sub.data.subscription.unsubscribe(); };
   }, []);
+
+  // Entrou → carrega da nuvem. Saiu → apaga tudo da memória (ninguém vê dados de outra conta).
+  useEffect(() => {
+    if (!uid) { resetMemory(); return; }
+    loadData("first");
+  }, [uid]);
+
+  // Volta pra aba/janela → puxa o que mudou em outro aparelho (só se não houver nada pendente nem modal aberto)
+  useEffect(() => {
+    if (dataState !== "ready") return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || busyRef.current) return;
+      const now = Date.now(); if (now - lastSyncRef.current < 5000) return;
+      lastSyncRef.current = now;
+      loadData("auto");
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("focus", refresh); };
+  }, [dataState, uid]);
+
+  // Não deixa fechar a aba com alteração ainda não confirmada pelo banco
+  useEffect(() => {
+    const h = e => { if (Object.keys(dirtyRef.current).length > 0) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, []);
+
+  useEffect(() => { try { const v = localStorage.getItem("prospeccao_view"); if (v === "list" || v === "cards") setCView(v); } catch (e) {} }, []);
+
+  // ── Gravação ──
+  function cloudSave(key, value) {
+    // REGRA DE OURO: nunca grava antes de a leitura da nuvem terminar (o estado inicial vazio jamais chega ao banco)
+    if (dataStateRef.current !== "ready" || !uidRef.current) return;
+    dirtyRef.current[key] = value;
+    setSync({ status:"saving", msg:"" });
+    queueRef.current = queueRef.current.then(flushDirty);
+  }
+  async function flushDirty() {
+    const myUid = uidRef.current; if (!myUid) return;
+    for (const key of Object.keys(dirtyRef.current)) {
+      const value = dirtyRef.current[key];
+      try {
+        const res = await cloudWrite(myUid, key, value);
+        if (res.conflict) { dirtyRef.current = {}; await resolveConflict(myUid); return; }
+        if (dirtyRef.current[key] === value) delete dirtyRef.current[key];   // se chegou valor mais novo durante o envio, ele continua pendente
+      } catch (e) {
+        setSync({ status:"error", msg: friendlyError(e) });
+        return;
+      }
+    }
+    if (Object.keys(dirtyRef.current).length === 0) setSync(sy => sy.status === "conflict" ? sy : { status:"saved", msg:"" });
+  }
+  async function resolveConflict(myUid) {
+    try {
+      const d = await cloudLoad(myUid);
+      if (uidRef.current !== myUid) return;
+      applyCloud(d);
+      setSync({ status:"conflict", msg:"Outro aparelho alterou os dados. Atualizei a tela com a versão mais recente (nada foi sobrescrito). Se a sua última alteração sumiu, é só refazer." });
+    } catch (e) { setSync({ status:"error", msg: friendlyError(e) }); }
+  }
+  function retrySave() { setSync({ status:"saving", msg:"" }); queueRef.current = queueRef.current.then(flushDirty); }
+  function syncNow() {
+    if (Object.keys(dirtyRef.current).length > 0) { retrySave(); return; }
+    setSync({ status:"saving", msg:"" }); lastSyncRef.current = Date.now(); loadData("manual");
+  }
+  async function signOut() {
+    if (Object.keys(dirtyRef.current).length > 0 && !window.confirm("Há alterações que ainda não foram salvas na nuvem. Sair mesmo assim?")) return;
+    try { await sb.auth.signOut(); } catch (e) {}
+  }
+
+  // ── Migração dos dados antigos (localStorage → nuvem) ──
+  function maybeOfferMigration(myUid, cloudData, force) {
+    const L = readLegacy(), sum = legacySummary(L);
+    if (!sum.hasData) { if (force) window.alert("Não encontrei dados antigos neste navegador."); return; }
+    let flag = null; try { flag = localStorage.getItem("supabase_migracao_" + myUid); } catch (e) {}
+    if (flag && !force) return;
+    setMigr({ L, sum, cloudHas: CLOUD_KEYS.some(k => k in cloudData), busy:false, error:"", done:null });
+  }
+  async function openMigration() {
+    try { const d = await cloudLoad(uidRef.current); maybeOfferMigration(uidRef.current, d, true); }
+    catch (e) { window.alert(friendlyError(e)); }
+  }
+  async function doMigrate() {
+    if (!migr || migr.busy) return;
+    const myUid = uidRef.current;
+    setMigr(m => ({ ...m, busy:true, error:"" }));
+    try {
+      const cloud  = await cloudLoad(myUid);                    // relê o banco AGORA, nunca confia no que carregou antes
+      const merged = mergeLegacy(cloud, migr.L);
+      const toWrite = CLOUD_KEYS.filter(k => {
+        if (!(k in cloud) && isEmptyVal(merged[k])) return false;
+        return !deepEq(cloud[k], merged[k]);
+      });
+      for (const k of toWrite) {
+        const res = await cloudWrite(myUid, k, merged[k]);
+        if (res.conflict) throw new Error("Os dados mudaram em outro aparelho durante o envio. Nada foi perdido; tente de novo.");
+      }
+      const after = await cloudLoad(myUid);                     // confere o que REALMENTE ficou salvo
+      const bad = toWrite.filter(k => !deepEq(after[k], merged[k]));
+      if (bad.length) throw new Error("A conferência depois do envio falhou (" + bad.join(", ") + "). Seus dados deste navegador continuam intactos. Tente de novo.");
+      const cnt = k => Array.isArray(merged[k]) ? merged[k].length - (Array.isArray(cloud[k]) ? cloud[k].length : 0) : 0;
+      applyCloud(after);
+      try { localStorage.setItem("supabase_migracao_" + myUid, "done"); } catch (e) {}
+      setMigr(m => ({ ...m, busy:false, done:{ criadores:cnt("prospeccao_v1"), lancamentos:cnt("financeiro_v1"), links:cnt("links_uteis") } }));
+    } catch (e) { setMigr(m => ({ ...m, busy:false, error: friendlyError(e) })); }
+  }
+  function skipMigration() { try { localStorage.setItem("supabase_migracao_" + uidRef.current, "skip"); } catch (e) {} setMigr(null); }
+
+  // ── Backup em arquivo (continua existindo; agora lê/grava na nuvem) ──
+  function exportBackup() {
+    downloadJSON({ prospeccao: JSON.stringify(creators), financeiro: JSON.stringify(entries), meta: String(meta), links: JSON.stringify(links), tagCores: JSON.stringify(tagColors), exportedAt: new Date().toISOString() },
+                 "backup-dashboard-" + new Date().toISOString().split("T")[0] + ".json");
+  }
+  function legacyBackup() {
+    const L = migr ? migr.L : readLegacy(), j = v => v == null ? null : JSON.stringify(v);
+    downloadJSON({ prospeccao: j(L.prospeccao_v1), financeiro: j(L.financeiro_v1), meta: L.meta_mensal == null ? null : String(L.meta_mensal), links: j(L.links_uteis), tagCores: j(L.tags_cores), exportedAt: new Date().toISOString(), origem: "localStorage deste navegador" },
+                 "backup-local-antigo-" + new Date().toISOString().split("T")[0] + ".json");
+  }
+  function importBackup(data) {
+    const pj = x => (x == null || x === "") ? undefined : (typeof x === "string" ? JSON.parse(x) : x);
+    const next = {};
+    const p = pj(data.prospeccao); if (p !== undefined) { if (!Array.isArray(p)) throw new Error("x"); next.prospeccao_v1 = p; }
+    const f = pj(data.financeiro); if (f !== undefined) { if (!Array.isArray(f)) throw new Error("x"); next.financeiro_v1 = f; }
+    const l = pj(data.links);      if (l !== undefined) { if (!Array.isArray(l)) throw new Error("x"); next.links_uteis = l; }
+    const t = pj(data.tagCores);   if (t !== undefined) { if (!t || typeof t !== "object" || Array.isArray(t)) throw new Error("x"); next.tags_cores = t; }
+    if (data.meta != null && data.meta !== "") { const m = parseFloat(data.meta); if (isNaN(m)) throw new Error("x"); next.meta_mensal = m; }
+    if (!Object.keys(next).length) throw new Error("x");
+    if (!window.confirm("Importar vai SUBSTITUIR, na nuvem, os dados que estão no arquivo. Continuar?")) return;
+    if (next.prospeccao_v1) { setCreators(next.prospeccao_v1); cloudSave("prospeccao_v1", next.prospeccao_v1); }
+    if (next.financeiro_v1) { setEntries(next.financeiro_v1);   cloudSave("financeiro_v1", next.financeiro_v1); }
+    if (next.links_uteis)   { setLinks(next.links_uteis);       cloudSave("links_uteis", next.links_uteis); }
+    if (next.tags_cores)    { setTagColors(next.tags_cores);    cloudSave("tags_cores", next.tags_cores); }
+    if ("meta_mensal" in next) { setMeta(next.meta_mensal);     cloudSave("meta_mensal", next.meta_mensal); }
+  }
 
   useEffect(() => {
     if (cFSt && !creators.some(c => c.status === cFSt)) setCFSt("");
   }, [creators, cFSt]);
 
   const changeView = v => { setCView(v); try { localStorage.setItem("prospeccao_view", v); } catch {} };
-  const saveC = l => { try { localStorage.setItem("prospeccao_v1", JSON.stringify(l)); } catch {} };
-  const saveF = l => { try { localStorage.setItem("financeiro_v1",  JSON.stringify(l)); } catch {} };
-  const saveM = v => { try { localStorage.setItem("meta_mensal", String(v)); } catch {} };
-  const saveL = l => { try { localStorage.setItem("links_uteis", JSON.stringify(l)); } catch {} };
+  const saveC = l => cloudSave("prospeccao_v1", l);
+  const saveF = l => cloudSave("financeiro_v1", l);
+  const saveM = v => cloudSave("meta_mensal", v);
+  const saveL = l => cloudSave("links_uteis", l);
 
   // ── NAV ──
   const TABS = [
@@ -201,7 +580,7 @@ function App() {
   };
   const removeTag = t => setCForm(f => ({...f, tags:(f.tags||[]).filter(x => x!==t)}));
 
-  const saveTC = m => { try { localStorage.setItem("tags_cores", JSON.stringify(m)); } catch {} };
+  const saveTC = m => cloudSave("tags_cores", m);
   const countTag = name => creators.filter(c => (c.tags||[]).includes(name)).length;
   const setTagColor = (name, col) => { const m = {...tagColors, [name]: col}; setTagColors(m); saveTC(m); setTagPalette(null); };
   const renameTag = (old, raw) => {
@@ -844,27 +1223,23 @@ function App() {
           )
         ),
         r("div",{style:{background:C.card,border:"1px solid "+C.border,borderRadius:12,padding:"20px"}},
+          r("div",{style:{...lSt,marginBottom:4}},"Conta e sincronização"),
+          r("div",{style:{fontSize:12,color:C.muted,margin:"4px 0 14px"}},"Conectado como "+(session&&session.user?session.user.email:"")),
+          r("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:14,fontSize:13,color:sync.status==="error"?C.red:C.sub}},
+            r("span",{style:{width:8,height:8,borderRadius:"50%",flexShrink:0,background:sync.status==="saved"?C.green:sync.status==="saving"?C.yellow:sync.status==="error"?C.red:"#9B8BFF"}}),
+            sync.status==="saved"?"Tudo salvo na nuvem":sync.status==="saving"?"Salvando…":sync.status==="error"?("Não salvou: "+sync.msg):"Atualizado a partir de outro aparelho"
+          ),
+          r("div",{style:{display:"flex",gap:10,flexWrap:"wrap"}},
+            r("button",{onClick:syncNow,style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:8,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",color:C.sub,...sf}},"↻ Sincronizar agora"),
+            r("button",{onClick:signOut,style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:8,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",color:C.sub,...sf}},"Sair")
+          )
+        ),
+        r("div",{style:{background:C.card,border:"1px solid "+C.border,borderRadius:12,padding:"20px"}},
           r("div",{style:{...lSt,marginBottom:4}},"Backup dos dados"),
           r("div",{style:{fontSize:12,color:C.muted,marginBottom:16,marginTop:4}},"Exporte seus dados pra guardar ou restaurar em outro dispositivo."),
           r("div",{style:{display:"flex",gap:10,flexWrap:"wrap"}},
             r("button",{
-              onClick:function(){
-                var data = {
-                  prospeccao: localStorage.getItem("prospeccao_v1"),
-                  financeiro: localStorage.getItem("financeiro_v1"),
-                  meta:        localStorage.getItem("meta_mensal"),
-                  links:       localStorage.getItem("links_uteis"),
-                  tagCores:    localStorage.getItem("tags_cores"),
-                  exportedAt:  new Date().toISOString()
-                };
-                var blob = new Blob([JSON.stringify(data,null,2)], {type:"application/json"});
-                var url  = URL.createObjectURL(blob);
-                var a    = document.createElement("a");
-                a.href   = url;
-                a.download = "backup-dashboard-"+new Date().toISOString().split("T")[0]+".json";
-                a.click();
-                URL.revokeObjectURL(url);
-              },
+              onClick:exportBackup,
               style:{background:C.accent,color:"#000",border:"none",borderRadius:8,padding:"9px 20px",fontSize:13,fontWeight:700,cursor:"pointer",...sf}
             },"⬇ Exportar"),
             r("label",{style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:8,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",color:C.sub,...sf}},
@@ -877,32 +1252,86 @@ function App() {
                   if(!file) return;
                   var reader = new FileReader();
                   reader.onload = function(ev){
-                    try {
-                      var data = JSON.parse(ev.target.result);
-                      if(data.prospeccao) localStorage.setItem("prospeccao_v1", data.prospeccao);
-                      if(data.financeiro)  localStorage.setItem("financeiro_v1",  data.financeiro);
-                      if(data.meta)        localStorage.setItem("meta_mensal",     data.meta);
-                      if(data.links)       localStorage.setItem("links_uteis",     data.links);
-                      if(data.tagCores)    localStorage.setItem("tags_cores",      data.tagCores);
-                      window.location.reload();
-                    } catch(err) {
-                      alert("Arquivo inválido.");
-                    }
+                    try { importBackup(JSON.parse(ev.target.result)); }
+                    catch(err) { alert("Arquivo inválido."); }
                   };
+                  e.target.value = "";
                   reader.readAsText(file);
                 }
               })
-            )
+            ),
+            legacySummary(readLegacy()).hasData && r("button",{onClick:openMigration,style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:8,padding:"9px 20px",fontSize:13,fontWeight:600,cursor:"pointer",color:C.sub,...sf}},"↥ Importar dados antigos deste navegador")
           )
         )
       )
     );
   }
 
-    return r("div",{style:{minHeight:"100vh",background:C.bg,color:C.text,...sf}},
-    !loading && section==="prospeccao" && renderProspeccao(),
-    !loading && section==="financeiro" && renderFinanceiro(),
-    !loading && section==="visao"      && renderVisao()
+  // ── PORTAS: configuração → login → carregamento → app ──
+  if (!sb)                       return r(ConfigScreen, { problem: SB_PROBLEM || SB_LOAD_ERROR });
+  if (authState === "checking")  return r(LoadingView, { text: "Verificando sessão…" });
+  if (authState === "out")       return r(LoginScreen, null);
+  if (dataState === "error")
+    return r(CenterCard,{title:"Não consegui carregar seus dados",sub:dataError},
+      r("div",{style:{display:"flex",gap:10}},
+        r("button",{onClick:()=>loadData("first"),style:{background:C.accent,color:"#000",border:"none",borderRadius:8,padding:"10px 20px",fontSize:13,fontWeight:700,cursor:"pointer",...sf}},"Tentar de novo"),
+        r("button",{onClick:signOut,style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:8,padding:"10px 20px",fontSize:13,fontWeight:600,cursor:"pointer",color:C.sub,...sf}},"Sair")
+      )
+    );
+  if (dataState !== "ready")     return r(LoadingView, { text: "Carregando seus dados…" });
+
+  const migrModal = migr && (() => {
+    const sm = migr.sum, parts = [];
+    if (sm.criadores)    parts.push(sm.criadores + (sm.criadores===1?" criador":" criadores"));
+    if (sm.lancamentos)  parts.push(sm.lancamentos + (sm.lancamentos===1?" lançamento":" lançamentos"));
+    if (sm.links)        parts.push(sm.links + (sm.links===1?" link":" links"));
+    if (sm.cores)        parts.push(sm.cores + (sm.cores===1?" cor de tag":" cores de tag"));
+    if (sm.meta)         parts.push("meta mensal");
+    const btn  = {background:"transparent",border:"1px solid "+C.border2,borderRadius:8,color:C.sub,padding:"9px 16px",fontSize:13,fontWeight:600,cursor:"pointer",...sf};
+    const main = {background:C.accent,border:"none",borderRadius:8,color:"#000",padding:"9px 22px",fontSize:13,fontWeight:700,cursor:migr.busy?"default":"pointer",opacity:migr.busy?0.6:1,...sf};
+    return r("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1100,padding:16}},
+      r("div",{style:{background:"#0C1019",border:"1px solid "+C.border2,borderRadius:14,width:"100%",maxWidth:520,padding:28,...sf,maxHeight:"90vh",overflowY:"auto"}},
+        migr.done
+          ? [
+              r("h2",{key:"h",style:{margin:"0 0 10px",fontSize:17,fontWeight:700,color:C.text}},"✓ Migração concluída"),
+              r("p",{key:"p",style:{fontSize:13,color:C.sub,lineHeight:1.6,margin:"0 0 6px"}},
+                (migr.done.criadores+migr.done.lancamentos+migr.done.links) > 0
+                  ? "Enviei para a nuvem: "+[[migr.done.criadores,"criador","criadores"],[migr.done.lancamentos,"lançamento","lançamentos"],[migr.done.links,"link","links"]].filter(x=>x[0]>0).map(x=>x[0]+" "+(x[0]===1?x[1]:x[2])).join(", ")+" (e conferi que tudo chegou)."
+                  : "Tudo que estava neste navegador já estava na nuvem. Conferi e está igual."),
+              r("p",{key:"p2",style:{fontSize:12,color:C.muted,lineHeight:1.6,margin:"0 0 20px"}},"Os dados antigos continuam guardados aqui no navegador como cópia de segurança. Nada foi apagado."),
+              r("div",{key:"b",style:{display:"flex",justifyContent:"flex-end"}}, r("button",{onClick:()=>setMigr(null),style:main},"Concluir"))
+            ]
+          : [
+              r("h2",{key:"h",style:{margin:"0 0 10px",fontSize:17,fontWeight:700,color:C.text}},"Dados antigos encontrados neste navegador"),
+              r("p",{key:"p",style:{fontSize:13,color:C.sub,lineHeight:1.6,margin:"0 0 10px"}},"Antes da nuvem, o app guardava tudo só aqui. Encontrei: "+parts.join(" · ")+"."),
+              r("p",{key:"p2",style:{fontSize:13,color:C.sub,lineHeight:1.6,margin:"0 0 10px"}},
+                migr.cloudHas
+                  ? "A nuvem já tem dados. Vou adicionar só o que ainda não existe lá. Nada que já está na nuvem é apagado nem substituído."
+                  : "A nuvem está vazia. Posso enviar tudo agora e depois conferir se chegou certinho."),
+              r("p",{key:"p3",style:{fontSize:12,color:C.muted,lineHeight:1.6,margin:"0 0 18px"}},"Seus dados deste navegador não são apagados: ficam aqui como cópia de segurança."),
+              migr.error && r("div",{key:"e",role:"alert",style:{fontSize:12.5,color:C.red,lineHeight:1.5,marginBottom:14}},migr.error),
+              r("div",{key:"b",style:{display:"flex",gap:8,flexWrap:"wrap",justifyContent:"flex-end"}},
+                r("button",{onClick:legacyBackup,style:btn},"⬇ Baixar backup local"),
+                r("button",{onClick:skipMigration,disabled:migr.busy,style:btn},"Agora não"),
+                r("button",{onClick:doMigrate,disabled:migr.busy,style:main},migr.busy?"Enviando e conferindo…":(migr.cloudHas?"Adicionar o que falta":"Enviar para a nuvem"))
+              )
+            ]
+      )
+    );
+  })();
+
+  const syncPill = sync.status !== "saved" && r("div",{role:"status",style:{position:"fixed",right:16,bottom:16,zIndex:1200,maxWidth:380,background:"#10141E",border:"1px solid "+(sync.status==="error"?"rgba(255,68,68,0.45)":C.border2),borderRadius:10,padding:"10px 14px",fontSize:12.5,lineHeight:1.45,color:C.text,boxShadow:"0 8px 28px rgba(0,0,0,0.5)",display:"flex",alignItems:"center",gap:12,...sf}},
+    sync.status==="saving" && "Salvando na nuvem…",
+    sync.status==="error"  && ["⚠ Não consegui salvar: "+sync.msg, r("button",{key:"b",onClick:retrySave,style:{background:C.accent,color:"#000",border:"none",borderRadius:6,padding:"5px 12px",fontSize:12,fontWeight:700,cursor:"pointer",flexShrink:0,...sf}},"Tentar de novo")],
+    sync.status==="conflict" && [sync.msg, r("button",{key:"b",onClick:()=>setSync({status:"saved",msg:""}),style:{background:"transparent",border:"1px solid "+C.border2,borderRadius:6,padding:"5px 12px",fontSize:12,fontWeight:600,cursor:"pointer",color:C.sub,flexShrink:0,...sf}},"OK")]
+  );
+
+  return r("div",{style:{minHeight:"100vh",background:C.bg,color:C.text,...sf}},
+    section==="prospeccao" && renderProspeccao(),
+    section==="financeiro" && renderFinanceiro(),
+    section==="visao"      && renderVisao(),
+    migrModal,
+    syncPill
   );
 }
 
