@@ -32,8 +32,8 @@ const r = React.createElement;
 // NUNCA cole a service_role / secret key: este arquivo é público no navegador.
 // (Project Settings → API no painel do Supabase)
 // ══════════════════════════════════════════════════════════════════════
-const SUPABASE_URL      = "https://hmithamwestcklcijxxc.supabase.co";          // ex: https://abcdefgh.supabase.co
-const SUPABASE_ANON_KEY = "sb_publishable_EOhUsG-Qejq9FdNYZ81LGA_QCFe049e";  // chave pública
+const SUPABASE_URL      = "COLE_AQUI_A_URL_DO_PROJETO";          // ex: https://abcdefgh.supabase.co
+const SUPABASE_ANON_KEY = "COLE_AQUI_A_CHAVE_ANON_PUBLISHABLE";  // chave pública
 
 const SB_CONFIGURED = /^https:\/\/\S+$/i.test(SUPABASE_URL.trim()) && SUPABASE_ANON_KEY.trim().length > 20 && !/COLE_AQUI/.test(SUPABASE_URL + SUPABASE_ANON_KEY);
 
@@ -175,7 +175,7 @@ const STAT = {
 const PRIORITY = { Alta:["🟢","#5DB87A"], Média:["🟡","#E0A020"], Baixa:["🔴","#FF5555"] };
 const PRIORITY_KEYS = ["Alta","Média","Baixa"];
 const NICHES = ["Gaming","Lifestyle","Tech","Educação","Entretenimento","Fitness","Culinária","Finanças","Moda","Negócios","Música","Outro"];
-const EMPTY_C = { nome:"", plataforma:"YouTube", nicho:"", seguidores:"", contato:"", link:"", status:"Prospectando", prioridade:"Média", dataContato:"", orcamento:"", tags:[], observacoes:"" };
+const EMPTY_C = { nome:"", plataforma:"YouTube", nicho:"", seguidores:"", contato:"", link:"", status:"Prospectando", prioridade:"Média", dataContato:"", ultimoContato:"", proximoFollowup:"", orcamento:"", valorNum:"", tags:[], observacoes:"" };
 const EMPTY_F = { cliente:"", valor:"", dataInicio: new Date().toISOString().split("T")[0], data: new Date().toISOString().split("T")[0], descricao:"", status:"Pago" };
 
 const TAG_COLORS = ["#9B8BFF","#5B9BFF","#00C2CB","#5DB87A","#E0A020","#FF8A4C","#FF5555","#E83E6C","#8A93A6"];
@@ -188,7 +188,178 @@ const iSt = { display:"block", width:"100%", boxSizing:"border-box", background:
 const lSt = { fontSize:10, fontWeight:600, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px" };
 
 // ── HELPERS ────────────────────────────────────────────────
-const today    = () => new Date().toISOString().split("T")[0];
+const pad2     = n => String(n).padStart(2,"0");
+const ymd      = d => d.getFullYear()+"-"+pad2(d.getMonth()+1)+"-"+pad2(d.getDate());
+const today    = () => ymd(new Date());                         // data LOCAL (antes usava UTC e virava o dia às 21h no Brasil)
+const addDays  = (s,n) => { const [y,m,d] = s.split("-").map(Number); return ymd(new Date(y, m-1, d+n)); };
+const daysBetween = (a,b) => Math.round((new Date(b+"T00:00:00") - new Date(a+"T00:00:00")) / 86400000);   // b - a, em dias
+
+// Cadência: ao mudar o status no cadastro, sugere a próxima data (editável). Ajuste os números aqui se quiser.
+const CADENCIA        = { "Contato enviado":3, "Follow-up":5, "Sem resposta":90 };   // dias até a próxima ação
+const STATUS_COM_DATA = ["Contato enviado","Lead","Follow-up","Sem resposta"];         // status em que "próximo follow-up" faz sentido
+const STATUS_SEM_DATA = ["Prospectando","Cliente","Recusou"];                           // aqui a data é limpa (nada a fazer)
+function aplicarStatus(c, novo) {
+  const t = today(), out = { ...c, status: novo };
+  if (CADENCIA[novo] != null) {
+    if (novo !== "Sem resposta") out.ultimoContato = t;                                  // "Sem resposta" não é um contato novo
+    out.proximoFollowup = addDays(t, CADENCIA[novo]);
+    if (!c.dataContato && novo !== "Sem resposta") out.dataContato = t;
+  } else if (STATUS_SEM_DATA.includes(novo)) out.proximoFollowup = "";
+  return out;
+}
+const isDue = (c, t) => STATUS_COM_DATA.includes(c.status) && !!c.proximoFollowup && c.proximoFollowup <= t;
+// ── Duplicatas ──
+const normTxt  = s => (s == null ? "" : String(s)).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
+function normLink(u) {
+  let s = (u || "").trim().toLowerCase(); if (!s) return "";
+  s = s.replace(/^https?:\/\//,"").replace(/^(www|m|mobile)\./,"").replace(/[?#].*$/,"").replace(/\/+$/,"");
+  return s.replace(/^twitter\.com\//,"x.com/");
+}
+const isEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((s || "").trim());
+function findDuplicates(c, list, ignoreId) {            // devolve [{creator, why}]
+  const out = [], L = normLink(c.link), N = normTxt(c.nome), E = isEmail(c.contato) ? c.contato.trim().toLowerCase() : "";
+  for (const o of list) {
+    if (ignoreId != null && o.id === ignoreId) continue;
+    let why = "";
+    if (L && normLink(o.link) === L) why = "mesmo link";
+    else if (N && normTxt(o.nome) === N && (o.plataforma || "") === (c.plataforma || "")) why = "mesmo nome nessa plataforma";
+    else if (E && isEmail(o.contato) && o.contato.trim().toLowerCase() === E) why = "mesmo e-mail";
+    if (why) out.push({ creator: o, why });
+  }
+  return out;
+}
+// Só avisa se for cadastro novo OU se mudou nome/link/plataforma/e-mail (editar outra coisa de um canal já duplicado não fica enchendo o saco)
+const dupRelevant = (orig, c) => !orig || normTxt(orig.nome) !== normTxt(c.nome) || normLink(orig.link) !== normLink(c.link) || (orig.plataforma || "") !== (c.plataforma || "") || (orig.contato || "").trim().toLowerCase() !== (c.contato || "").trim().toLowerCase();
+
+// ── Importar CSV ──
+function parseCSV(text) {
+  text = (text || "").replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/)[0] || "";
+  const cnt = d => first.split(d).length - 1;
+  const D = [";", ",", "\t"].map(d => [d, cnt(d)]).sort((a,b) => b[1]-a[1])[0];
+  const sep = D[1] > 0 ? D[0] : ",";
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i+1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i+1] === "\n") i++; row.push(cur); cur = ""; rows.push(row); row = []; }
+    else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim() !== ""));
+}
+async function readTextSmart(file) {                     // UTF-8; se não for, assume Windows-1252 (Excel em português)
+  const buf = await file.arrayBuffer();
+  try { return new TextDecoder("utf-8", { fatal:true }).decode(buf); } catch (e) { return new TextDecoder("windows-1252").decode(buf); }
+}
+const CSV_ALIASES = {
+  nome: ["nome","canal","nome do canal","name","channel","criador","creator","titulo"],
+  plataforma: ["plataforma","platform","rede","rede social","network"],
+  nicho: ["nicho","niche","categoria","category","tema"],
+  seguidores: ["seguidores","followers","inscritos","subscribers","subs","audiencia"],
+  contato: ["contato","contact","email","e-mail","whatsapp","telefone"],
+  link: ["link","url","perfil","link do perfil","site","profile","link perfil"],
+  status: ["status","situacao","etapa","stage"],
+  prioridade: ["prioridade","priority","prio"],
+  tags: ["tags","tag","subnicho","subnichos","etiquetas"],
+  observacoes: ["observacoes","observacao","obs","notas","notes","anotacoes"],
+  orcamento: ["orcamento","budget","proposta"],
+  valorNum: ["valor","valor (r$)","valor r$","preco","price","valor estimado"],
+};
+const PLAT_ALIAS = { yt:"YouTube", ig:"Instagram", insta:"Instagram", tt:"TikTok", x:"Twitter/X", twitter:"Twitter/X", twitterx:"Twitter/X", xtwitter:"Twitter/X" };
+const matchPlat = v => { const k = normTxt(v); return !k ? "" : (PLATFORMS.find(p => normTxt(p) === k) || PLAT_ALIAS[k] || ""); };
+function platFromLink(u) {
+  const l = normLink(u);
+  if (/^(youtube\.com|youtu\.be)/.test(l)) return "YouTube"; if (/^instagram\.com/.test(l)) return "Instagram"; if (/^tiktok\.com/.test(l)) return "TikTok";
+  if (/^(x\.com|twitter\.com)/.test(l)) return "Twitter/X"; if (/^twitch\.tv/.test(l)) return "Twitch"; if (/^linkedin\.com/.test(l)) return "LinkedIn"; if (/^discord\.(gg|com)/.test(l)) return "Discord";
+  return "";
+}
+const STATUS_ALIAS = { novo:"Prospectando", contatado:"Contato enviado", enviado:"Contato enviado", respondeu:"Lead", fechado:"Cliente" };
+const PRIO_ALIAS = { high:"Alta", medium:"Média", low:"Baixa", a:"Alta", m:"Média", b:"Baixa" };
+function parseNumBR(v) {                                   // "1.500,50" → 1500.5 · "1500.5" → 1500.5 · "R$ 600" → 600
+  let s = (v || "").toString().replace(/[^\d.,-]/g, ""); if (!s) return null;
+  if (s.includes(",") && s.includes(".")) s = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\./g,"").replace(",",".") : s.replace(/,/g,"");
+  else if (s.includes(",")) s = s.replace(",",".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g,"");
+  const n = parseFloat(s); return isNaN(n) ? null : n;
+}
+function bucketSeg(v) {                                    // "350k" / "1,2 mi" / "120000" / "10-100k" → faixa do app
+  const t = (v || "").trim().toLowerCase().replace(/\s+/g," "); if (!t) return "";
+  const direct = ["0-10k","10-100k","100-500k","500k+"].find(b => b === t.replace(/\s/g,"")); if (direct) return direct;
+  const m = /^([\d.,]+)\s*(k|mil|m|mi|milh\S*)?$/.exec(t); if (!m) return "";
+  let n = parseNumBR(m[1]); if (n == null) return "";
+  const u = m[2] || ""; if (u === "k" || u === "mil") n *= 1e3; else if (u) n *= 1e6;
+  return n < 1e4 ? "0-10k" : n < 1e5 ? "10-100k" : n < 5e5 ? "100-500k" : "500k+";
+}
+function buildImport(table, existing, knownTags) {
+  if (!table.length) return { error: "O arquivo está vazio." };
+  if (table.length > 2001) return { error: "O arquivo tem mais de 2000 linhas. Divida em partes menores." };
+  const map = {}, ignored = [];
+  const aliasNorm = Object.fromEntries(Object.entries(CSV_ALIASES).map(([f,a]) => [f, a.map(normTxt)]));
+  table[0].forEach((h, i) => {
+    const k = normTxt(h), f = Object.keys(aliasNorm).find(f => map[f] == null && aliasNorm[f].includes(k));
+    if (f) map[f] = i; else if (h.trim()) ignored.push(h.trim());
+  });
+  if (map.nome == null) return { error: 'Não encontrei a coluna "nome" (ou "canal"). Baixe o modelo para ver o formato.', ignored };
+  const tagCanon = t => (knownTags || []).find(x => x.toLowerCase() === t.toLowerCase()) || t;
+  const seen = existing.slice(), items = [];
+  table.slice(1).forEach(row => {
+    const get = f => map[f] == null ? "" : (row[map[f]] || "").trim();
+    const nome = get("nome");
+    if (!nome) { items.push({ status:"invalid", why:"sem nome", c:null }); return; }
+    const link = get("link"), platRaw = get("plataforma");
+    const plataforma = matchPlat(platRaw) || platFromLink(link) || "Outro";
+    const nichoRaw = get("nicho"), nicho = NICHES.find(n => normTxt(n) === normTxt(nichoRaw)) || (nichoRaw ? "Outro" : "");
+    const tags = []; const addTag = t => { t = t.trim().replace(/^#/,""); if (t && !tags.some(x => x.toLowerCase() === t.toLowerCase())) tags.push(tagCanon(t)); };
+    get("tags").split(/[;|,]/).forEach(addTag);
+    if (nichoRaw && nicho === "Outro" && normTxt(nichoRaw) !== "outro") addTag(nichoRaw);        // nicho desconhecido não se perde: vira tag
+    const stK = normTxt(get("status")), status = STATUSES.find(x => normTxt(x) === stK) || STATUS_ALIAS[stK] || "Prospectando";
+    const prK = normTxt(get("prioridade")), prioridade = PRIORITY_KEYS.find(x => normTxt(x) === prK) || PRIO_ALIAS[prK] || "Média";
+    const vn = parseNumBR(get("valorNum"));
+    let obs = get("observacoes"); if (platRaw && !matchPlat(platRaw) && !platFromLink(link)) obs = (obs ? obs + "\n" : "") + "Plataforma (CSV): " + platRaw;
+    const c = { ...EMPTY_C, nome, plataforma, nicho, seguidores: bucketSeg(get("seguidores")), contato: get("contato"), link, status, prioridade, tags, observacoes: obs, orcamento: get("orcamento"), valorNum: vn != null && vn > 0 ? String(vn) : "" };
+    const dups = findDuplicates(c, seen);
+    if (dups.length) { const d = dups[0]; items.push({ status:"dup", c, why: d.why + (existing.includes(d.creator) ? " com " + d.creator.nome : " (repetido no arquivo)") }); }
+    else { items.push({ status:"ok", c }); seen.push(c); }
+  });
+  return { items, map, ignored };
+}
+const CSV_TEMPLATE = "\uFEFFnome;plataforma;nicho;seguidores;contato;link;status;prioridade;tags;observacoes;orcamento;valor\n" +
+  "Canal Exemplo;YouTube;Gaming;100-500k;contato@canal.com;https://youtube.com/@canalexemplo;Prospectando;Alta;Roblox|Shorts;Posta 3x por semana;R$600 por vídeo;600\n" +
+  "Outro Criador;Instagram;Lifestyle;10-100k;@outrocriador;https://instagram.com/outrocriador;Prospectando;Média;;;;\n";
+
+// ── Métricas do funil (puras → fáceis de testar) ──
+const RESPONDERAM = ["Lead","Cliente","Recusou"];     // quem respondeu (de qualquer jeito). "Contactados" = tudo que não é "Prospectando".
+function calcFunil(list) {
+  const cont = list.filter(c => c.status !== "Prospectando");
+  const resp = cont.filter(c => RESPONDERAM.includes(c.status));
+  const cli  = list.filter(c => c.status === "Cliente");
+  const sem  = list.filter(c => c.status === "Sem resposta");
+  const pct  = (a,b) => b > 0 ? Math.round(a/b*100) : null;
+  return { total:list.length, contactados:cont.length, responderam:resp.length, clientes:cli.length, semResposta:sem.length,
+           taxaResp:pct(resp.length,cont.length), taxaCliente:pct(cli.length,cont.length), taxaSem:pct(sem.length,cont.length) };
+}
+function calcGrupos(list, dim) {        // dim: "plataforma" | "nicho" | "tag" | "prioridade"
+  const keys = c => dim === "tag" ? ((c.tags && c.tags.length) ? c.tags : ["(sem tag)"]) : [c[dim] || "(não informado)"];
+  const m = new Map();
+  list.forEach(c => keys(c).forEach(k => { if (!m.has(k)) m.set(k, []); m.get(k).push(c); }));
+  return [...m.entries()].map(([nome, arr]) => {
+    const f = calcFunil(arr), vals = arr.map(c => parseFloat(c.valorNum)).filter(v => v > 0);
+    return { nome, ...f, valorMedio: vals.length ? vals.reduce((a,b) => a+b, 0) / vals.length : null, nValores: vals.length };
+  }).filter(g => g.contactados > 0 || g.nValores > 0)
+    .sort((a,b) => b.contactados - a.contactados || b.total - a.total || a.nome.localeCompare(b.nome, "pt-BR"));
+}
+function followInfo(c) {
+  if (!STATUS_COM_DATA.includes(c.status) || !c.proximoFollowup) return null;
+  const n = daysBetween(today(), c.proximoFollowup), dm = fmtD(c.proximoFollowup).slice(0,5);
+  const label = c.status === "Sem resposta" ? "Reabordar em" : "Próximo follow-up";
+  if (n < 0)   return { label, n, due:true,  color:"#FF5555", text: dm+" · atrasado "+(-n)+"d" };
+  if (n === 0) return { label, n, due:true,  color:"#E0A020", text: "hoje ("+dm+")" };
+  if (n === 1) return { label, n, due:false, color:"#AAAAAA", text: "amanhã ("+dm+")" };
+  return { label, n, due:false, color:"#AAAAAA", text: dm+" · em "+n+"d" };
+}
 const nowYM    = () => today().substring(0,7);
 const fmtD     = d => d ? d.split("-").reverse().join("/") : "";
 const fmtBRL   = v => (parseFloat(v)||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
@@ -295,6 +466,9 @@ function App() {
   const [cDelConf,      setCDelConf]      = useState(null);
   const [prospectarModal,setProspectarModal] = useState(false);
   const [prospectarLote, setProspectarLote]  = useState([]);
+  const [followLote,     setFollowLote]      = useState([]);
+  const [csvImp,         setCsvImp]          = useState(null);   // importação de CSV em andamento
+  const [clientePrompt,  setClientePrompt]   = useState(null);   // "virou cliente → criar lançamento?"
 
   // financeiro state
   const [entries,    setEntries]    = useState([]);
@@ -309,6 +483,7 @@ function App() {
   const [links,      setLinks]      = useState([]);
   const [linkInput,  setLinkInput]  = useState({label:"",url:""});
   const [selMonth,   setSelMonth]   = useState(nowYM());
+  const [metDim,     setMetDim]     = useState("plataforma");
 
   // ── Supabase: sessão, carregamento, gravação e migração ──────────────
   const [authState, setAuthState] = useState(sb ? "checking" : "out");   // checking | out | in
@@ -629,7 +804,11 @@ function App() {
       .filter(c=>c.status==="Prospectando")
       .sort((a,b)=>(order[a.prioridade]??1)-(order[b.prioridade]??1))
       .slice(0,50);
+    const t = today();
+    const due = creators.filter(c => isDue(c, t))
+      .sort((a,b) => a.proximoFollowup.localeCompare(b.proximoFollowup) || (order[a.prioridade]??1)-(order[b.prioridade]??1));
     setProspectarLote(lote);
+    setFollowLote(due);
     setProspectarModal(true);
   };
 
@@ -644,9 +823,46 @@ function App() {
     let data = cForm;
     const pend = normTag(tagInput);
     if (pend && !(data.tags||[]).some(x => x.toLowerCase()===pend.toLowerCase())) data = {...data, tags:[...(data.tags||[]), pend]};
+    const orig = cEditId!=null ? creators.find(c=>c.id===cEditId) : null;
+    if (dupRelevant(orig, data)) {
+      const dups = findDuplicates(data, creators, cEditId);
+      if (dups.length && !window.confirm("Já existe um canal parecido:\n\n" + dups.slice(0,3).map(d => "• " + d.creator.nome + " (" + d.creator.plataforma + " · " + d.creator.status + ") — " + d.why).join("\n") + "\n\nSalvar mesmo assim?")) return;
+    }
     const list = cEditId!=null ? creators.map(c=>c.id===cEditId?{...data,id:cEditId}:c) : [...creators,{...data,id:Date.now()}];
     setCreators(list); saveC(list); setCModal(false); setTagInput("");
+    if (data.status === "Cliente" && (!orig || orig.status !== "Cliente")) {                 // acabou de virar cliente
+      const v = parseFloat(data.valorNum);
+      setClientePrompt({ nome:data.nome.trim(), valor: v > 0 ? String(v) : "", descricao: data.orcamento || "", existentes: entries.filter(e => normTxt(e.cliente) === normTxt(data.nome)).length });
+    }
   };
+
+  // ── Importar CSV ──
+  async function onCsvFile(e) {
+    const file = e.target.files && e.target.files[0]; e.target.value = ""; if (!file) return;
+    try {
+      const table = parseCSV(await readTextSmart(file));
+      setCsvImp({ fileName:file.name, rows:Math.max(0, table.length-1), includeDup:false, done:null, ...buildImport(table, creators, allTags) });
+    } catch (err) { setCsvImp({ fileName:file.name, error:"Não consegui ler esse arquivo." }); }
+  }
+  function doCsvImport() {
+    if (!csvImp || !csvImp.items) return;
+    const dupN = csvImp.items.filter(i => i.status === "dup").length, badN = csvImp.items.filter(i => i.status === "invalid").length;
+    const sel = csvImp.items.filter(i => i.status === "ok" || (csvImp.includeDup && i.status === "dup")).map((i, k) => ({ ...i.c, id: Date.now() + k }));
+    if (!sel.length) return;
+    const list = [...creators, ...sel]; setCreators(list); saveC(list);                      // uma única gravação na nuvem
+    setCsvImp(m => ({ ...m, done: { added: sel.length, skippedDup: csvImp.includeDup ? 0 : dupN, invalid: badN } }));
+  }
+  function downloadCsvTemplate() {
+    const url = URL.createObjectURL(new Blob([CSV_TEMPLATE], { type:"text/csv;charset=utf-8" })), a = document.createElement("a");
+    a.href = url; a.download = "modelo-importacao-criadores.csv"; a.click(); URL.revokeObjectURL(url);
+  }
+  // ── De Cliente para o Financeiro ──
+  function criarLancamentoDoCliente() {
+    const cp = clientePrompt; if (!cp) return;
+    setClientePrompt(null); setSection("financeiro"); setSelMonth(nowYM());
+    setFForm({ ...EMPTY_F, cliente:cp.nome, valor:cp.valor, descricao:cp.descricao, dataInicio:today(), data:today(), status:"Pendente" });
+    setFEditId(null); setFModal(true);
+  }
   const delC = id => { const l=creators.filter(c=>c.id!==id); setCreators(l); saveC(l); setCDelConf(null); };
 
   const cFiltered = creators.filter(c =>
@@ -656,6 +872,7 @@ function App() {
   const cSC = STATUSES.reduce((a,s)=>({...a,[s]:creators.filter(c=>c.status===s).length}),{});
 
   function renderProspeccao() {
+    const dueCount = creators.filter(c => isDue(c, today())).length;
     const header = r("div", { style:{ borderBottom:`1px solid ${C.border}`, padding:"20px 28px 18px" } },
       r("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" } },
         r("div", null,
@@ -663,10 +880,14 @@ function App() {
           navTitle(),
           r("p",  { style:{ margin:"3px 0 0", fontSize:13, color:C.muted } }, `${creators.length} criador${creators.length!==1?"es":""} cadastrado${creators.length!==1?"s":""}`)
         ),
-        r("div", { style:{ display:"flex", gap:8 } },
+        r("div", { style:{ display:"flex", gap:8, flexWrap:"wrap", justifyContent:"flex-end" } },
           r("button", { onClick:()=>setTagsModal(true), style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } }, "🏷️ Tags"),
-          creators.filter(c=>c.status==="Prospectando").length > 0 &&
-            r("button", { onClick:openProspectar, style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } }, "🎯 Prospectar Hoje"),
+          (creators.filter(c=>c.status==="Prospectando").length > 0 || dueCount > 0) &&
+            r("button", { onClick:openProspectar, title: dueCount>0 ? dueCount+" follow-up(s) pra fazer hoje ou atrasado(s)" : "", style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } },
+              "🎯 Prospectar Hoje",
+              dueCount > 0 && r("span", { style:{ marginLeft:8, background:"#FF5555", color:"#fff", borderRadius:10, padding:"1px 7px", fontSize:11, fontWeight:700 } }, dueCount)),
+          r("label", { title:"Importar vários canais de uma planilha (.csv)", style:{ background:"transparent", color:C.sub, border:`1px solid ${C.border2}`, borderRadius:8, padding:"9px 16px", fontSize:13, fontWeight:600, cursor:"pointer", ...sf } },
+            "⬆ Importar CSV", r("input", { type:"file", accept:".csv,.txt,text/csv", style:{ display:"none" }, onChange:onCsvFile })),
           r("button", { onClick:openCAdd, style:{ background:C.accent, color:"#000", border:"none", borderRadius:8, padding:"9px 20px", fontSize:13, fontWeight:700, cursor:"pointer", ...sf } }, "+ Adicionar")
         )
       ),
@@ -728,6 +949,7 @@ function App() {
             const [sc,sb]=STAT[c.status]||STAT.Prospectando;
             const isHov=cHovered===c.id, isDel=cDelConf===c.id;
             const contatoUp = !c.seguidores && !!c.contato;
+            const fi = followInfo(c);
             return r("div",{
               key:c.id,
               style:{background:isHov?C.hover:C.card,border:`1px solid ${isHov?C.border2:C.border}`,borderRadius:12,overflow:"hidden",transition:"transform 0.15s,background 0.15s,box-shadow 0.15s",transform:isHov?"translateY(-3px)":"none",boxShadow:isHov?"0 12px 40px rgba(0,0,0,0.5)":"none",display:"flex",flexDirection:"column"},
@@ -774,6 +996,10 @@ function App() {
                   ),
                   r("span",{style:{fontSize:12,color:C.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},c.link.replace(/^https?:\/\/(www\.)?/,""))
                 ),
+                fi && r("div",null,
+                  r("div",{style:lSt},fi.label),
+                  r("div",{style:{fontSize:12,marginTop:3,fontWeight:600,color:fi.color}},fi.text)
+                ),
                 c.dataContato && r("div",null,
                   r("div",{style:lSt},"Primeiro contato"),
                   r("div",{style:{fontSize:12,marginTop:3,color:C.sub}}, c.dataContato.split("-").reverse().join("/"))
@@ -799,20 +1025,21 @@ function App() {
           })
         );
 
-    const COLS = "minmax(220px,2.2fr) 1fr 1fr 1fr 1.3fr 84px";
+    const COLS = "minmax(220px,2.2fr) 1fr 1fr 1fr 1.3fr 1.5fr 84px";
     const th = t => r("div",{style:{...lSt,fontSize:10}},t);
     const listView = cFiltered.length===0
       ? cardsView
       : r("div",{style:{overflowX:"auto"}},
-          r("div",{style:{minWidth:820,background:C.card,border:`1px solid ${C.border}`,borderRadius:12,overflow:"hidden"}},
+          r("div",{style:{minWidth:960,background:C.card,border:`1px solid ${C.border}`,borderRadius:12,overflow:"hidden"}},
             r("div",{style:{display:"grid",gridTemplateColumns:COLS,gap:12,padding:"11px 18px",borderBottom:`1px solid ${C.border}`,background:C.surface}},
-              th("Canal"), th("Plataforma"), th("Nicho"), th("Prioridade"), th("Status"), r("div",null)
+              th("Canal"), th("Plataforma"), th("Nicho"), th("Prioridade"), th("Status"), th("Follow-up"), r("div",null)
             ),
             ...cFiltered.map((c,idx) => {
               const pc = PLAT_COLOR[c.plataforma]||"#888";
               const [sc] = STAT[c.status]||STAT.Prospectando;
               const [pEmoji,pCol] = PRIORITY[c.prioridade]||["","#888"];
               const isHov = cHovered===c.id, isDel = cDelConf===c.id;
+              const fi = followInfo(c);
               return r("div",{
                 key:c.id,
                 onClick:()=>openCEdit(c),
@@ -843,6 +1070,7 @@ function App() {
                     c.status
                   )
                 ),
+                r("div",{title:fi?fi.label:"",style:{fontSize:12,fontWeight:600,color:fi?fi.color:C.muted,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}, fi ? fi.text : "—"),
                 r("div",{onClick:e=>e.stopPropagation(),style:{display:"flex",gap:5,justifyContent:"flex-end",opacity:isHov||isDel?1:0,transition:"opacity 0.12s"}},
                   isDel
                     ? [r("button",{key:"y",onClick:()=>delC(c.id),style:{background:"rgba(255,68,68,0.12)",border:"1px solid rgba(255,68,68,0.3)",borderRadius:6,color:C.red,cursor:"pointer",padding:"4px 9px",fontSize:11,fontWeight:700,...sf}},"Remover"),
@@ -855,6 +1083,7 @@ function App() {
           r("div",{style:{fontSize:12,color:C.muted,padding:"10px 4px 0"}}, `${cFiltered.length} de ${creators.length} canais`)
         );
 
+    const dupList = (cModal && dupRelevant(cEditId!=null ? creators.find(c=>c.id===cEditId) : null, cForm)) ? findDuplicates(cForm, creators, cEditId) : [];
     const tagList = cForm.tags || [];
     const tq = tagInput.trim().toLowerCase();
     const tagSuggestions = allTags.filter(t => !tagList.some(x => x.toLowerCase()===t.toLowerCase()) && (!tq || t.toLowerCase().includes(tq))).slice(0,10);
@@ -863,7 +1092,9 @@ function App() {
       r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:720,padding:28,...sf,maxHeight:"90vh",overflowY:"auto"}},
         r("h2",{style:{margin:"0 0 22px",fontSize:17,fontWeight:700,color:C.text}},cEditId!=null?"Editar criador":"Novo criador"),
         r("div",{style:{display:"flex",flexDirection:"column",gap:13}},
-          r("div",null, r("div",{style:lSt},"Nome / Canal *"), r("input",{value:cForm.nome,onInput:e=>setCForm(f=>({...f,nome:e.target.value})),placeholder:"ex: Felipe Neto",style:iSt})),
+          r("div",null, r("div",{style:lSt},"Nome / Canal *"), r("input",{value:cForm.nome,onInput:e=>setCForm(f=>({...f,nome:e.target.value})),placeholder:"ex: Felipe Neto",style:iSt}),
+            dupList.length>0 && r("div",{role:"alert",style:{marginTop:8,background:"rgba(224,160,32,0.10)",border:"1px solid rgba(224,160,32,0.35)",borderRadius:8,padding:"8px 11px",fontSize:12,color:"#E0A020",lineHeight:1.55}},
+              "⚠ Parece duplicado:", ...dupList.slice(0,3).map(d => r("div",{key:d.creator.id,style:{color:"#E8C26A"}},"• "+d.creator.nome+" ("+d.creator.plataforma+" · "+d.creator.status+") — "+d.why)))),
 
           r("div",{className:"cgrid"},
             // linha 1: Plataforma/Nicho (esq) | Prioridade ocupa as linhas 1 e 2 (dir)
@@ -880,7 +1111,7 @@ function App() {
                 r("option",{value:"100-500k"},"100-500k"),
                 r("option",{value:"500k+"},"500k+")
               )),
-              r("div",{style:{flex:1}}, r("div",{style:lSt},"Status"), r("select",{value:cForm.status,onChange:e=>setCForm(f=>({...f,status:e.target.value})),style:{...iSt,cursor:"pointer"}}, ...STATUSES.map(s=>r("option",{key:s,value:s},s))))
+              r("div",{style:{flex:1}}, r("div",{style:lSt},"Status"), r("select",{value:cForm.status,onChange:e=>setCForm(f=>aplicarStatus(f,e.target.value)),style:{...iSt,cursor:"pointer"}}, ...STATUSES.map(s=>r("option",{key:s,value:s},s))))
             ),
             // direita, linhas 1-2: Prioridade (botões esticam pra terminar junto com Seguidores/Status)
             r("div",{style:{gridColumn:"2",gridRow:"1 / span 2",display:"flex",flexDirection:"column"}},
@@ -927,12 +1158,28 @@ function App() {
             r("div",{style:{gridColumn:"2",gridRow:"4"}},
               r("div",{style:lSt},"Data do primeiro contato"),
               r("input",{value:cForm.dataContato,onInput:e=>setCForm(f=>({...f,dataContato:e.target.value})),type:"date",style:iSt})
+            ),
+            // linha 5: só aparece nos status em que existe "próxima ação"
+            STATUS_COM_DATA.includes(cForm.status) && r("div",{style:{gridColumn:"1",gridRow:"5"}},
+              r("div",{style:lSt},"Último contato"),
+              r("input",{value:cForm.ultimoContato||"",onChange:e=>setCForm(f=>({...f,ultimoContato:e.target.value})),type:"date",style:iSt})
+            ),
+            STATUS_COM_DATA.includes(cForm.status) && r("div",{style:{gridColumn:"2",gridRow:"5"}},
+              r("div",{style:lSt},cForm.status==="Sem resposta"?"Reabordar em":"Próximo follow-up"),
+              r("input",{value:cForm.proximoFollowup||"",onChange:e=>setCForm(f=>({...f,proximoFollowup:e.target.value})),type:"date",style:iSt}),
+              r("div",{style:{fontSize:10,color:C.muted,marginTop:4}},"Sugerido ao mudar o status. Pode editar.")
             )
           ),
 
-          r("div",null,
-            r("div",{style:lSt},"Orçamento"),
-            r("input",{value:cForm.orcamento,onInput:e=>setCForm(f=>({...f,orcamento:e.target.value})),placeholder:"ex: R$600, USD150...",style:iSt})
+          r("div",{style:{display:"flex",gap:12}},
+            r("div",{style:{flex:2}},
+              r("div",{style:lSt},"Orçamento"),
+              r("input",{value:cForm.orcamento,onInput:e=>setCForm(f=>({...f,orcamento:e.target.value})),placeholder:"ex: R$600, USD150...",style:iSt})
+            ),
+            r("div",{style:{flex:1}},
+              r("div",{style:lSt},"Valor (R$)"),
+              r("input",{value:cForm.valorNum||"",onChange:e=>setCForm(f=>({...f,valorNum:e.target.value})),type:"number",min:"0",placeholder:"ex: 600",title:"Usado nas métricas e no lançamento do Financeiro",style:iSt})
+            )
           ),
           r("div",null, r("div",{style:lSt},"Observações"), r("textarea",{onInput:e=>setCForm(f=>({...f,observacoes:e.target.value})),placeholder:"Notas sobre esse criador...",rows:3,style:{...iSt,resize:"vertical"}},cForm.observacoes))
         ),
@@ -943,39 +1190,51 @@ function App() {
       )
     );
 
+    const hojeRow = (c, sub) => {
+      const pc = PLAT_COLOR[c.plataforma]||"#888";
+      const [pri,col] = PRIORITY[c.prioridade]||["","#888"];
+      return r("div",{key:c.id,style:{display:"flex",alignItems:"center",gap:12,background:"#0A0D14",border:`1px solid ${C.border}`,borderLeft:`3px solid ${pc}`,borderRadius:9,padding:"11px 14px"}},
+        r("div",{style:{width:32,height:32,borderRadius:8,background:`${pc}18`,border:`1px solid ${pc}30`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}},
+          r("svg",{viewBox:"0 0 24 24",width:16,height:16,fill:pc}, r("path",{d:PLAT_ICON[c.plataforma]||PLAT_ICON.Outro}))
+        ),
+        r("div",{style:{flex:1,minWidth:0}},
+          r("div",{style:{fontWeight:600,fontSize:14,color:C.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}},c.nome),
+          sub
+        ),
+        c.prioridade && r("span",{style:{fontSize:11,fontWeight:700,color:col,background:`${col}15`,border:`1px solid ${col}35`,borderRadius:6,padding:"3px 9px",flexShrink:0}}, `${pri} ${c.prioridade}`),
+        r("button",{
+          onClick:()=>{ setProspectarModal(false); openCEdit(c); },
+          style:{background:"transparent",border:`1px solid ${C.border2}`,borderRadius:6,color:C.sub,cursor:"pointer",padding:"5px 12px",fontSize:11,fontWeight:500,flexShrink:0,...sf}
+        },"Ver card")
+      );
+    };
+    const secTitle = t => r("div",{style:{fontSize:11,fontWeight:700,color:C.muted,letterSpacing:"0.8px",textTransform:"uppercase",margin:"2px 0 2px"}},t);
+    const nFollow = followLote.length, nNovos = prospectarLote.length;
     const prospModal = prospectarModal && r("div",{
       style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:16},
       onClick:e=>e.target===e.currentTarget&&setProspectarModal(false)
     },
-      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:500,padding:28,...sf,maxHeight:"85vh",display:"flex",flexDirection:"column"}},
+      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:520,padding:28,...sf,maxHeight:"85vh",display:"flex",flexDirection:"column"}},
         r("div",{style:{marginBottom:20}},
           r("h2",{style:{margin:"0 0 6px",fontSize:17,fontWeight:700,color:C.text}},"🎯 Prospectar Hoje"),
           r("p",{style:{fontSize:13,color:C.muted,margin:0}},
-            `${prospectarLote.length} ${prospectarLote.length===1?"canal":"canais"} aguardando contato. Clique em "Ver card" para abrir e atualizar o status conforme for prospectando.`
+            (nFollow+nNovos) === 0
+              ? "Nada pendente por enquanto. 🎉"
+              : [nFollow>0 && `${nFollow} ${nFollow===1?"follow-up":"follow-ups"} pra fazer`, nNovos>0 && `${nNovos} ${nNovos===1?"canal novo":"canais novos"} pra contatar`].filter(Boolean).join(" e ")+`. Clique em "Ver card" para abrir e atualizar o status conforme for prospectando.`
           )
         ),
-        prospectarLote.length === 0
-          ? r("div",{style:{textAlign:"center",padding:"30px 0",color:C.muted,fontSize:14}},"Nenhum canal em Prospectando no momento.")
-          : r("div",{style:{overflowY:"auto",flex:1,display:"flex",flexDirection:"column",gap:6,marginBottom:20}},
-              ...prospectarLote.map(c => {
-                const pc = PLAT_COLOR[c.plataforma]||"#888";
-                const [pri,col] = PRIORITY[c.prioridade]||["","#888"];
-                return r("div",{key:c.id,style:{display:"flex",alignItems:"center",gap:12,background:"#0A0D14",border:`1px solid ${C.border}`,borderLeft:`3px solid ${pc}`,borderRadius:9,padding:"11px 14px"}},
-                  r("div",{style:{width:32,height:32,borderRadius:8,background:`${pc}18`,border:`1px solid ${pc}30`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}},
-                    r("svg",{viewBox:"0 0 24 24",width:16,height:16,fill:pc}, r("path",{d:PLAT_ICON[c.plataforma]||PLAT_ICON.Outro}))
-                  ),
-                  r("div",{style:{flex:1,minWidth:0}},
-                    r("div",{style:{fontWeight:600,fontSize:14,color:C.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}},c.nome),
-                    c.nicho && r("div",{style:{fontSize:12,color:C.muted,marginTop:1}},c.nicho)
-                  ),
-                  c.prioridade && r("span",{style:{fontSize:11,fontWeight:700,color:col,background:`${col}15`,border:`1px solid ${col}35`,borderRadius:6,padding:"3px 9px",flexShrink:0}}, `${pri} ${c.prioridade}`),
-                  r("button",{
-                    onClick:()=>{ setProspectarModal(false); openCEdit(c); },
-                    style:{background:"transparent",border:`1px solid ${C.border2}`,borderRadius:6,color:C.sub,cursor:"pointer",padding:"5px 12px",fontSize:11,fontWeight:500,flexShrink:0,...sf}
-                  },"Ver card")
-                );
-              })
-            ),
+        (nFollow+nNovos) > 0 && r("div",{style:{overflowY:"auto",flex:1,display:"flex",flexDirection:"column",gap:6,marginBottom:20}},
+          nFollow > 0 && secTitle("⏰ Follow-ups e reabordagens ("+nFollow+")"),
+          ...followLote.map(c => {
+            const fi = followInfo(c) || { color:C.sub, text:"" };
+            const [sc] = STAT[c.status]||STAT.Prospectando;
+            return hojeRow(c, r("div",{style:{fontSize:12,marginTop:2,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}},
+              r("span",{style:{color:sc,fontWeight:600}}, c.status==="Sem resposta"?"Reabordar":c.status), r("span",{style:{color:C.muted}}," · "),
+              r("span",{style:{color:fi.color,fontWeight:600}}, fi.text)));
+          }),
+          nNovos > 0 && r("div",{style:{marginTop:nFollow>0?10:0}}, secTitle("Novos para contatar ("+nNovos+")")),
+          ...prospectarLote.map(c => hojeRow(c, c.nicho && r("div",{style:{fontSize:12,color:C.muted,marginTop:1}},c.nicho)))
+        ),
         r("div",{style:{display:"flex",justifyContent:"flex-end",borderTop:`1px solid ${C.border}`,paddingTop:18}},
           r("button",{onClick:()=>setProspectarModal(false),style:{background:C.accent,border:"none",borderRadius:8,color:"#000",padding:"9px 24px",fontSize:13,fontWeight:700,cursor:"pointer",...sf}},"Fechar")
         )
@@ -1028,7 +1287,65 @@ function App() {
       )
     );
 
-    return r("div",null, header, r("div",{style:{padding:"20px 28px"}}, cView==="list" ? listView : cardsView), modal, prospModal, tagsMgr);
+    // ── Janela de importação de CSV ──
+    const csvModal = csvImp && (() => {
+      const it = csvImp.items || [], okL = it.filter(i => i.status==="ok"), dupL = it.filter(i => i.status==="dup"), badL = it.filter(i => i.status==="invalid");
+      const nImp = okL.length + (csvImp.includeDup ? dupL.length : 0);
+      const btn  = {background:"transparent",border:`1px solid ${C.border2}`,borderRadius:8,color:C.sub,padding:"9px 16px",fontSize:13,fontWeight:600,cursor:"pointer",...sf};
+      const main = {background:C.accent,border:"none",borderRadius:8,color:"#000",padding:"9px 22px",fontSize:13,fontWeight:700,cursor:nImp?"pointer":"default",opacity:nImp?1:0.45,...sf};
+      const chip = (t, col, k) => r("span",{key:k||t,style:{background:col+"1F",border:"1px solid "+col+"4D",color:col,borderRadius:20,padding:"2px 9px",fontSize:11,fontWeight:600}},t);
+      const LBL = { nome:"Nome", plataforma:"Plataforma", nicho:"Nicho", seguidores:"Seguidores", contato:"Contato", link:"Link", status:"Status", prioridade:"Prioridade", tags:"Tags", observacoes:"Observações", orcamento:"Orçamento", valorNum:"Valor" };
+      const close = () => setCsvImp(null);
+      return r("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:16},onClick:e=>e.target===e.currentTarget&&close()},
+        r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:560,padding:28,...sf,maxHeight:"88vh",overflowY:"auto"}},
+          r("h2",{style:{margin:"0 0 14px",fontSize:17,fontWeight:700,color:C.text}},"⬆ Importar criadores (CSV)"),
+          csvImp.error
+            ? [r("p",{key:"e",role:"alert",style:{fontSize:13,color:C.red,lineHeight:1.6,margin:"0 0 18px"}},csvImp.error),
+               r("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end"}}, r("button",{onClick:downloadCsvTemplate,style:btn},"⬇ Baixar modelo"), r("button",{onClick:close,style:main},"Fechar"))]
+            : csvImp.done
+            ? [r("p",{key:"s",style:{fontSize:14,color:C.text,lineHeight:1.6,margin:"0 0 6px"}},"✓ "+csvImp.done.added+" "+(csvImp.done.added===1?"canal importado":"canais importados")+"."),
+               (csvImp.done.skippedDup>0 || csvImp.done.invalid>0) && r("p",{key:"s2",style:{fontSize:12,color:C.muted,lineHeight:1.6,margin:"0 0 6px"}},[csvImp.done.skippedDup>0 && csvImp.done.skippedDup+" duplicado(s) ignorado(s)", csvImp.done.invalid>0 && csvImp.done.invalid+" linha(s) sem nome ignorada(s)"].filter(Boolean).join(" · ")+"."),
+               r("div",{key:"b",style:{display:"flex",justifyContent:"flex-end",marginTop:16}}, r("button",{onClick:close,style:main},"Fechar"))]
+            : [r("p",{key:"f",style:{fontSize:12,color:C.muted,margin:"0 0 12px"}},csvImp.fileName+" · "+csvImp.rows+(csvImp.rows===1?" linha":" linhas")),
+               r("div",{key:"c",style:{display:"flex",flexWrap:"wrap",gap:6,marginBottom:csvImp.ignored.length?8:14}}, ...Object.keys(csvImp.map).map(f => chip("✓ "+LBL[f], "#5DB87A", f))),
+               csvImp.ignored.length>0 && r("div",{key:"i",style:{fontSize:11,color:C.muted,marginBottom:14,lineHeight:1.5}},"Colunas ignoradas (não reconhecidas): "+csvImp.ignored.join(", ")),
+               r("div",{key:"n",style:{display:"flex",gap:14,flexWrap:"wrap",fontSize:13,marginBottom:14}},
+                 r("span",{style:{color:C.green,fontWeight:700}},"✓ "+okL.length+" novos"),
+                 r("span",{style:{color:dupL.length?"#E0A020":C.muted,fontWeight:700}},"⚠ "+dupL.length+" duplicados"),
+                 badL.length>0 && r("span",{style:{color:C.muted,fontWeight:700}},"✕ "+badL.length+" sem nome")),
+               okL.length>0 && r("div",{key:"p",style:{marginBottom:12}},
+                 r("div",{style:{...lSt,marginBottom:6}},"Prévia dos novos"),
+                 ...okL.slice(0,6).map((i,k) => r("div",{key:k,style:{display:"flex",gap:8,alignItems:"center",fontSize:12,padding:"6px 10px",background:"#080B12",border:`1px solid ${C.border}`,borderRadius:7,marginBottom:4}},
+                   r("span",{style:{fontWeight:600,color:C.text,flex:1,minWidth:0,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}},i.c.nome),
+                   r("span",{style:{color:PLAT_COLOR[i.c.plataforma]||C.sub}},i.c.plataforma), r("span",{style:{color:C.muted}},i.c.nicho||"—"), r("span",{style:{color:C.sub}},i.c.status))),
+                 okL.length>6 && r("div",{style:{fontSize:11,color:C.muted}},"…e mais "+(okL.length-6))),
+               dupL.length>0 && r("div",{key:"d",style:{marginBottom:12}},
+                 r("div",{style:{...lSt,marginBottom:6,color:"#E0A020"}},"Duplicados (ignorados por padrão)"),
+                 ...dupL.slice(0,4).map((i,k) => r("div",{key:k,style:{fontSize:12,color:C.sub,lineHeight:1.6}},"• "+i.c.nome+" — "+i.why)),
+                 dupL.length>4 && r("div",{style:{fontSize:11,color:C.muted}},"…e mais "+(dupL.length-4)),
+                 r("label",{style:{display:"flex",alignItems:"center",gap:8,fontSize:12,color:C.sub,marginTop:8,cursor:"pointer"}},
+                   r("input",{type:"checkbox",checked:!!csvImp.includeDup,onChange:e=>setCsvImp(m=>({...m,includeDup:e.target.checked}))}),"Importar os duplicados mesmo assim")),
+               r("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end",flexWrap:"wrap",marginTop:18}},
+                 r("button",{onClick:downloadCsvTemplate,style:btn},"⬇ Baixar modelo"), r("button",{onClick:close,style:btn},"Cancelar"),
+                 r("button",{onClick:doCsvImport,disabled:!nImp,style:main},nImp?("Importar "+nImp+(nImp===1?" canal":" canais")):"Nada para importar"))]
+        )
+      );
+    })();
+
+    // ── Virou cliente → criar lançamento? ──
+    const clienteModal = clientePrompt && r("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:16},onClick:e=>e.target===e.currentTarget&&setClientePrompt(null)},
+      r("div",{style:{background:"#0C1019",border:`1px solid ${C.border2}`,borderRadius:14,width:"100%",maxWidth:440,padding:28,...sf}},
+        r("h2",{style:{margin:"0 0 8px",fontSize:17,fontWeight:700,color:C.text}},"🎉 "+clientePrompt.nome+" virou cliente!"),
+        r("p",{style:{fontSize:13,color:C.sub,lineHeight:1.6,margin:"0 0 6px"}},"Quer criar o lançamento no Financeiro agora?"),
+        r("p",{style:{fontSize:12,color:C.muted,lineHeight:1.6,margin:"0 0 6px"}}, clientePrompt.valor ? "Valor sugerido: "+fmtBRL(clientePrompt.valor)+". Você confere tudo antes de salvar." : "Você define o valor no próximo passo."),
+        clientePrompt.existentes>0 && r("p",{style:{fontSize:12,color:"#E0A020",lineHeight:1.6,margin:"0 0 6px"}},"Você já tem "+clientePrompt.existentes+" "+(clientePrompt.existentes===1?"lançamento":"lançamentos")+" com esse nome."),
+        r("div",{style:{display:"flex",gap:10,justifyContent:"flex-end",marginTop:20}},
+          r("button",{onClick:()=>setClientePrompt(null),style:{background:"transparent",border:`1px solid ${C.border2}`,borderRadius:8,color:C.sub,padding:"9px 18px",fontSize:13,fontWeight:600,cursor:"pointer",...sf}},"Agora não"),
+          r("button",{onClick:criarLancamentoDoCliente,style:{background:C.accent,border:"none",borderRadius:8,color:"#000",padding:"9px 22px",fontSize:13,fontWeight:700,cursor:"pointer",...sf}},"Criar lançamento"))
+      )
+    );
+
+    return r("div",null, header, r("div",{style:{padding:"20px 28px"}}, cView==="list" ? listView : cardsView), modal, prospModal, tagsMgr, csvModal, clienteModal);
   }
 
   // ══════════════════════════════════════════════════════════
@@ -1146,6 +1463,50 @@ function App() {
     const fechados = creators.filter(c=>c.status==="Cliente").length;
     const ativos   = creators.filter(c=>["Contato enviado","Follow-up"].includes(c.status)).length;
 
+    const funilCard = () => {
+      const F = calcFunil(creators), G = calcGrupos(creators, metDim), temValor = G.some(g => g.valorMedio != null);
+      const mini = (label, value, sub, color) => r("div",{style:{flex:1,minWidth:120,background:"#080B12",border:"1px solid "+C.border,borderRadius:10,padding:"12px 14px"}},
+        r("div",{style:{...lSt,marginBottom:6}},label),
+        r("div",{style:{fontSize:20,fontWeight:700,color:color||C.text,letterSpacing:"-0.5px"}},value),
+        sub && r("div",{style:{fontSize:11,color:C.muted,marginTop:3}},sub));
+      const pc = v => v == null ? "—" : v+"%";
+      const COLSM = "minmax(110px,1.6fr) .9fr .9fr .8fr .8fr "+(temValor?"1.1fr":"");
+      const th = t => r("div",{style:{...lSt,fontSize:10,textAlign:"left"}},t);
+      const DIMS = [["plataforma","Plataforma"],["nicho","Nicho"],["tag","Tag"],["prioridade","Prioridade"]];
+      return r("div",{style:{background:C.card,border:"1px solid "+C.border,borderRadius:12,padding:"20px"}},
+        r("div",{style:{...lSt,marginBottom:4}},"Funil de prospecção"),
+        F.contactados === 0
+          ? r("div",{style:{fontSize:13,color:C.muted,padding:"14px 0 4px",lineHeight:1.5}},"Ainda não há canais contatados. Quando você mover canais para \"Contato enviado\", as métricas aparecem aqui.")
+          : [
+              r("div",{key:"m",style:{display:"flex",gap:10,flexWrap:"wrap",margin:"12px 0 6px"}},
+                mini("Contatados", F.contactados, "de "+F.total+" cadastrados"),
+                mini("Responderam", F.responderam, pc(F.taxaResp)+" dos contatados", C.text),
+                mini("Clientes", F.clientes, pc(F.taxaCliente)+" dos contatados", C.green),
+                mini("Sem resposta", F.semResposta, pc(F.taxaSem)+" dos contatados", C.muted)
+              ),
+              r("div",{key:"c",style:{fontSize:11,color:C.muted,margin:"0 0 16px",lineHeight:1.5}},"Responderam = Lead + Cliente + Recusou. Taxas calculadas sobre os canais já contatados (tudo que não está em Prospectando)."),
+              r("div",{key:"t",style:{display:"flex",gap:6,marginBottom:12,flexWrap:"wrap"}},
+                ...DIMS.map(([k,label]) => r("button",{key:k,onClick:()=>setMetDim(k),style:{background:metDim===k?C.accent:"transparent",color:metDim===k?"#000":C.sub,border:"1px solid "+(metDim===k?C.accent:C.border2),borderRadius:20,padding:"5px 14px",fontSize:12,fontWeight:600,cursor:"pointer",...sf}},label))
+              ),
+              G.length === 0
+                ? r("div",{key:"e",style:{fontSize:13,color:C.muted}},"Nada contatado nesse recorte ainda.")
+                : r("div",{key:"g",style:{overflowX:"auto"}},
+                    r("div",{style:{minWidth:520}},
+                      r("div",{style:{display:"grid",gridTemplateColumns:COLSM,gap:10,padding:"0 4px 8px",borderBottom:"1px solid "+C.border}}, th(DIMS.find(d=>d[0]===metDim)[1]), th("Contatados"), th("Responderam"), th("Taxa"), th("Clientes"), temValor && th("Valor médio")),
+                      ...G.map(g => r("div",{key:g.nome,style:{display:"grid",gridTemplateColumns:COLSM,gap:10,padding:"9px 4px",borderBottom:"1px solid "+C.border,alignItems:"center",fontSize:13}},
+                        r("div",{style:{fontWeight:600,color:C.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}},g.nome),
+                        r("div",{style:{color:C.sub}},g.contactados),
+                        r("div",{style:{color:C.sub}},g.responderam),
+                        r("div",{title:g.contactados<5?"Poucos contatos: a taxa ainda não diz muita coisa":"",style:{fontWeight:700,color:g.contactados<5?C.muted:C.text}},pc(g.taxaResp)+(g.contactados>0&&g.contactados<5?"*":"")),
+                        r("div",{style:{color:g.clientes>0?C.green:C.muted,fontWeight:g.clientes>0?700:400}},g.clientes),
+                        temValor && r("div",{title:g.nValores+" canal(is) com valor",style:{color:g.valorMedio!=null?C.sub:C.muted}},g.valorMedio!=null?fmtBRL(g.valorMedio):"—")
+                      )),
+                      r("div",{style:{fontSize:11,color:C.muted,marginTop:10,lineHeight:1.5}},"* menos de 5 contatos: a taxa ainda é pouco confiável."+(temValor?" Valor médio = média do campo \"Valor (R$)\" dos canais do grupo.":""))
+                    )
+                  )
+            ]
+      );
+    };
     const statCard = (label, value, color, sub) =>
       r("div",{style:{background:C.card,border:"1px solid "+C.border,borderRadius:12,padding:"18px 20px",flex:1,minWidth:160}},
         r("div",{style:{...lSt,marginBottom:8}},label),
@@ -1172,6 +1533,7 @@ function App() {
           statCard("Em contato", ativos, C.sub, "enviado + follow-up"),
           statCard("Prospectando", creators.filter(c=>c.status==="Prospectando").length, C.muted)
         ),
+        funilCard(),
         r("div",{style:{background:C.card,border:"1px solid "+C.border,borderRadius:12,padding:"20px"}},
           r("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}},
             r("div",null,
