@@ -4,6 +4,53 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Dashboard — Editor</title>
+  <!-- Rede de segurança: se algo quebrar na partida, mostra o erro na tela em vez de uma página em branco. -->
+  <script>
+  (function () {
+    var erros = [], falhas = [];
+    window.__initErrors = erros;
+    function pintar() {
+      var root = document.getElementById("root");
+      if (!root || root.childNodes.length) return;                       // o app já desenhou algo: não interfere
+      root.textContent = "";
+      var box = document.createElement("div");
+      box.setAttribute("style", "max-width:560px;margin:10vh auto 0;padding:26px;font-family:system-ui,sans-serif;color:#F0F0F0;background:#0D111A;border:1px solid #2A3040;border-radius:14px;line-height:1.55;font-size:14px");
+      function add(tag, style, text) { var el = document.createElement(tag); el.setAttribute("style", style); el.textContent = text; box.appendChild(el); return el; }
+      add("div", "font-size:11px;font-weight:600;color:#6B7385;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:6px", "Editor de Vídeo");
+      add("h1", "font-size:20px;margin:0 0 10px", "O site não conseguiu iniciar");
+      add("p", "margin:0 0 12px;color:#AAB0BF", "Isso quase sempre é um errinho de digitação no bloco CONFIGURAÇÃO DO SUPABASE, no começo do index.html (a url e a key precisam estar entre aspas), ou uma falha de internet ao carregar as bibliotecas.");
+      add("pre", "margin:0 0 12px;padding:10px 12px;background:#080B12;border:1px solid #1A1F2C;border-radius:8px;color:#FF7B7B;font-size:12px;white-space:pre-wrap;word-break:break-word", erros.concat(falhas).join("\n"));
+      add("p", "margin:0;color:#6B7385;font-size:12px", "Dica: aperte F12 e abra a aba Console para ver o erro completo.");
+      root.appendChild(box);
+    }
+    window.addEventListener("error", function (e) {
+      var t = e.target;
+      if (t && t !== window && t.tagName) { if (t.tagName === "SCRIPT") falhas.push("Não carregou: " + t.src); return; }
+      var msg = e.message;
+      if (!msg || /ResizeObserver/.test(msg)) return;
+      if (msg === "Script error.") msg = "Erro dentro de uma biblioteca externa (o navegador esconde os detalhes; veja o Console, F12)";
+      erros.push(msg + (e.lineno ? "  (linha " + e.lineno + ")" : ""));
+      pintar();                                                          // só desenha se a tela ainda estiver vazia
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      erros.push("Erro: " + ((e.reason && e.reason.message) || e.reason));
+      pintar();
+    });
+  })();
+  </script>
+
+  <!-- ════════════════════════════════════════════════════════════════════════
+       CONFIGURAÇÃO DO SUPABASE — cole a URL e a chave PÚBLICA ENTRE AS ASPAS.
+       • Não apague as aspas "…" nem a vírgula depois da url.
+       • Use só a chave pública (anon / publishable). NUNCA a secret / service_role.
+       • Onde achar: painel do Supabase → Project Settings → API.
+       ════════════════════════════════════════════════════════════════════════ -->
+  <script>
+  window.SB_CONFIG = {
+    url: "COLE_AQUI_A_URL_DO_PROJETO",
+    key: "COLE_AQUI_A_CHAVE_ANON_PUBLISHABLE"
+  };
+  </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
@@ -28,12 +75,15 @@ const { useState, useEffect, useRef } = React;
 const r = React.createElement;
 
 // ══════════════════════════════════════════════════════════════════════
-// SUPABASE — cole aqui SÓ a URL e a chave PÚBLICA (anon / publishable).
-// NUNCA cole a service_role / secret key: este arquivo é público no navegador.
-// (Project Settings → API no painel do Supabase)
+// SUPABASE — a URL e a chave ficam no bloco "CONFIGURAÇÃO DO SUPABASE", lá no começo do arquivo (<head>).
+// Só a chave PÚBLICA (anon / publishable) pode ser usada. NUNCA a service_role / secret.
 // ══════════════════════════════════════════════════════════════════════
-const SUPABASE_URL      = https://hmithamwestcklcijxxc.supabase.co;          // ex: https://abcdefgh.supabase.co
-const SUPABASE_ANON_KEY = sb_publishable_EOhUsG-Qejq9FdNYZ81LGA_QCFe049e;  // chave pública
+const CFG_BROKEN = !window.SB_CONFIG;            // o bloco de configuração não rodou → erro de digitação (geralmente aspas)
+function normSbUrl(u) {                            // tolera barra no final e o "/rest/v1" que o painel mostra em alguns lugares
+  return String(u || "").trim().replace(/\/+$/, "").replace(/\/(rest|auth|storage|functions)\/v1$/i, "").replace(/\/+$/, "");
+}
+const SUPABASE_URL      = normSbUrl((window.SB_CONFIG || {}).url);
+const SUPABASE_ANON_KEY = String((window.SB_CONFIG || {}).key || "").trim();
 
 const SB_CONFIGURED = /^https:\/\/\S+$/i.test(SUPABASE_URL.trim()) && SUPABASE_ANON_KEY.trim().length > 20 && !/COLE_AQUI/.test(SUPABASE_URL + SUPABASE_ANON_KEY);
 
@@ -47,7 +97,12 @@ function sbKeyProblem() {
   } catch (e) {}
   return "";
 }
-const SB_PROBLEM = SB_CONFIGURED ? sbKeyProblem() : "";
+const _cfgU = String((window.SB_CONFIG || {}).url || "").trim(), _isPh = v => /COLE_AQUI/.test(v);
+const CFG_HINT = CFG_BROKEN ? "" :                // valores colados, mas com cara de errados (ex.: url e key trocadas)
+  (_cfgU && !_isPh(_cfgU) && !/^https:\/\/\S+$/i.test(SUPABASE_URL)
+    ? "O campo url precisa ser o endereço do projeto, começando com https:// (ex.: https://abcdefgh.supabase.co)." + (/^https?:\/\//i.test(SUPABASE_ANON_KEY) ? " Parece que a url e a key estão trocadas de lugar." : "")
+    : (SUPABASE_ANON_KEY && !_isPh(SUPABASE_ANON_KEY) && SUPABASE_ANON_KEY.length <= 20 ? "A key parece curta demais. Copie a chave pública (anon / publishable) inteira, sem cortar." : ""));
+const SB_PROBLEM = CFG_BROKEN ? "O bloco CONFIGURAÇÃO DO SUPABASE, no começo do index.html, está com erro de digitação. Confira se a url e a key estão ENTRE ASPAS e se existe uma vírgula depois da url." + ((window.__initErrors && window.__initErrors[0]) ? "\n\nDetalhe técnico: " + window.__initErrors[0] : "") : (CFG_HINT || (SB_CONFIGURED ? sbKeyProblem() : ""));
 
 let sb = null, SB_LOAD_ERROR = "";
 if (SB_CONFIGURED && !SB_PROBLEM) {
@@ -391,13 +446,14 @@ function LoadingView(props) {
 }
 function ConfigScreen(props) {
   const step = (n,t) => r("div",{style:{display:"flex",gap:10,fontSize:13,color:C.sub,lineHeight:1.5,marginBottom:8}}, r("span",{style:{color:C.muted,fontWeight:700}},n), r("span",null,t));
-  return r(CenterCard,{wide:true,title:props.problem?"Chave do Supabase não permitida":"Falta conectar o Supabase"},
+  const title = props.kind==="broken" ? "Erro na configuração do Supabase" : props.kind==="key" ? "Chave do Supabase não permitida" : props.kind==="load" ? "Não consegui carregar o Supabase" : "Falta conectar o Supabase";
+  return r(CenterCard,{wide:true,title:title},
     props.problem
-      ? r("p",{style:{fontSize:13,color:C.red,lineHeight:1.5}},props.problem)
+      ? r("p",{style:{fontSize:13,color:C.red,lineHeight:1.5,whiteSpace:"pre-wrap",wordBreak:"break-word"}},props.problem)
       : [
           r("p",{key:"p",style:{fontSize:13,color:C.muted,marginBottom:16,lineHeight:1.5}},"Seu app agora guarda os dados na nuvem. Faltam 3 passos, uma vez só:"),
           step("1.","No painel do Supabase: Project Settings → API. Copie a Project URL e a chave pública (anon / publishable)."),
-          step("2.","Abra o index.html, ache SUPABASE_URL e SUPABASE_ANON_KEY no começo do código e cole os dois valores."),
+          step("2.","Abra o index.html. No começo do arquivo, no bloco CONFIGURAÇÃO DO SUPABASE, troque os dois textos entre aspas (url e key) pelos valores copiados. Mantenha as aspas."),
           step("3.","No Supabase, abra o SQL Editor e rode o arquivo supabase-setup.sql inteiro (cria a tabela e as regras de segurança)."),
           r("p",{key:"n",style:{fontSize:12,color:C.muted,marginTop:12,lineHeight:1.5}},"Use apenas a chave pública. A chave secreta / service_role nunca entra neste arquivo.")
         ]
@@ -1630,7 +1686,7 @@ function App() {
   }
 
   // ── PORTAS: configuração → login → carregamento → app ──
-  if (!sb)                       return r(ConfigScreen, { problem: SB_PROBLEM || SB_LOAD_ERROR });
+  if (!sb)                       return r(ConfigScreen, { problem: SB_PROBLEM || SB_LOAD_ERROR, kind: (CFG_BROKEN || CFG_HINT) ? "broken" : SB_PROBLEM ? "key" : SB_LOAD_ERROR ? "load" : "missing" });
   if (authState === "checking")  return r(LoadingView, { text: "Verificando sessão…" });
   if (authState === "out")       return r(LoginScreen, null);
   if (dataState === "error")
